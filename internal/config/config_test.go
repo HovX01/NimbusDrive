@@ -5,6 +5,7 @@ import "testing"
 func TestLoadChunkDefaultsAndCap(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("CHUNK_SIZE", "")
+	t.Setenv("MAX_CHUNK_SIZE", "")
 	t.Setenv("UPLOAD_WORKERS", "")
 	t.Setenv("TELEGRAM_BOT_API_URL", "")
 	t.Setenv("TELEGRAM_BOT_CHUNK_SIZE", "")
@@ -23,6 +24,7 @@ func TestLoadChunkDefaultsAndCap(t *testing.T) {
 
 func TestLoadHonorsChunkSizeAndCapsAtTelegramLimit(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("MAX_CHUNK_SIZE", "")
 	t.Setenv("UPLOAD_WORKERS", "2")
 	t.Setenv("TELEGRAM_BOT_API_URL", "")
 	t.Setenv("TELEGRAM_BOT_CHUNK_SIZE", "")
@@ -47,6 +49,31 @@ func TestLoadHonorsChunkSizeAndCapsAtTelegramLimit(t *testing.T) {
 				t.Fatalf("chunk size=%d workers=%d, want chunk size=%d workers=2", cfg.ChunkSize, cfg.UploadWorkers, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadHonorsMaxChunkSizeEnv(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("TELEGRAM_BOT_API_URL", "")
+	t.Setenv("TELEGRAM_BOT_CHUNK_SIZE", "")
+	t.Setenv("CHUNK_SIZE", "209715200")
+	t.Setenv("MAX_CHUNK_SIZE", "104857600")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChunkSize != 100<<20 {
+		t.Fatalf("chunk size = %d, want %d", cfg.ChunkSize, 100<<20)
+	}
+
+	t.Setenv("MAX_CHUNK_SIZE", "1024")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChunkSize != 64<<10 {
+		t.Fatalf("chunk size floor = %d, want %d", cfg.ChunkSize, 64<<10)
 	}
 }
 

@@ -172,9 +172,12 @@ func Load() (Config, error) {
 	}
 
 	// Every worker holds one chunk in memory, so large values are expensive but
-	// valid. Cap at Telegram's practical document limit instead of silently
-	// ignoring an operator's explicit CHUNK_SIZE (for example 200 MiB).
-	const maxChunkSize = 2000 << 20
+	// valid. MAX_CHUNK_SIZE lets operators tune the safety ceiling; the default
+	// matches Telegram's practical document limit.
+	maxChunkSize := getenvInt("MAX_CHUNK_SIZE", 2000<<20)
+	if maxChunkSize < 64*1024 {
+		maxChunkSize = 64 * 1024
+	}
 	if cfg.ChunkSize > maxChunkSize {
 		cfg.ChunkSize = maxChunkSize
 	}
