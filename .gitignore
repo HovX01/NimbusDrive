@@ -9,6 +9,7 @@ bin/
 dist/
 *.exe
 *.test
+*.tsbuildinfo
 /nimbus
 
 # data / secrets

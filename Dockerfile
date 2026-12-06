@@ -7,7 +7,7 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -o /nimbus ./cmd/nimbus
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /nimbus ./cmd/nimbus
 
 FROM node:24-alpine AS web
 WORKDIR /web
@@ -27,5 +27,7 @@ ENV DATA_DIR=/data
 ENV WEB_DIR=/app/web
 ENV PORT=8080
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT}/health" >/dev/null || exit 1
 VOLUME ["/data"]
 ENTRYPOINT ["/app/nimbus"]
