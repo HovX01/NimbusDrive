@@ -24,7 +24,7 @@ Presentation (HTTP) → Application (use cases) → Domain
 
 ## Requirements
 
-- Go 1.25+ (the Docker build uses Go 1.27)
+- Go 1.26+ (the Docker build uses Go 1.27)
 - Telegram `api_id` + `api_hash` from [my.telegram.org](https://my.telegram.org) (**your own** — never share/spoof)
 - Node 24+ (UI only; matches the Docker image)
 
