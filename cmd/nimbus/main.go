@@ -22,11 +22,9 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "backup" {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-		if err := runBackupCommand(ctx); err != nil {
-			log.Fatalf("backup: %v", err)
+	if len(os.Args) > 1 {
+		if err := runCommand(os.Args[1:]); err != nil {
+			log.Fatalf("%v", err)
 		}
 		return
 	}
@@ -79,31 +77,47 @@ func main() {
 	log.Printf("storage API key: X-Nimbus-Key (see %s)", filepath.Join(cfg.DataDir, "api.key"))
 
 	svc := &app.Services{
-		Nodes:         store,
-		Parts:         store,
-		Shares:        store,
-		Data:          store,
-		Edits:         store,
-		BotGrants:     store,
-		Social:        store,
-		SocialApp:     store,
-		Blobs:         blobs,
-		TG:            tg,
-		Messenger:     tg,
-		Setup:         tg,
-		JWTSecret:     []byte(cfg.JWTSecret),
-		JWTTTL:        time.Duration(cfg.JWTTTLHours) * time.Hour,
-		ChunkSize:     cfg.ChunkSize,
-		DataDir:       cfg.DataDir,
-		UploadWorkers: cfg.UploadWorkers,
-		BackupSecret:  cfg.BackupSecret,
-		DBImport:      store,
+		Nodes:              store,
+		Parts:              store,
+		Shares:             store,
+		Data:               store,
+		Edits:              store,
+		BotGrants:          store,
+		Social:             store,
+		SocialApp:          store,
+		Blobs:              blobs,
+		TG:                 tg,
+		Messenger:          tg,
+		Setup:              tg,
+		JWTSecret:          []byte(cfg.JWTSecret),
+		JWTTTL:             time.Duration(cfg.JWTTTLHours) * time.Hour,
+		ChunkSize:          cfg.ChunkSize,
+		DataDir:            cfg.DataDir,
+		UploadWorkers:      cfg.UploadWorkers,
+		BackupSecret:       cfg.BackupSecret,
+		DBImport:           store,
+		Maintenance:        store,
+		TrashRetentionDays: cfg.TrashRetentionDays,
 	}
 	backupSvc := backup.NewService(cfg.DataDir, store, svc, store)
 	svc.Backup = backupSvc
 	if cfg.DBBackupEnabled {
 		svc.DBBackup = dbbackup.NewService(cfg.DataDir, store, blobs, cfg.DBBackupPrefix, cfg.DBBackupKeep)
 		log.Printf("telegram database backup enabled (prefix %s, keep %d)", cfg.DBBackupPrefix, cfg.DBBackupKeep)
+		if cfg.DBBackupHours > 0 {
+			log.Printf("automatic database backup enabled (every %dh)", cfg.DBBackupHours)
+			go runAutoDBBackup(ctx, svc.DBBackup, time.Duration(cfg.DBBackupHours)*time.Hour)
+		} else {
+			log.Println("automatic database backup disabled (NIMBUS_DB_BACKUP_INTERVAL_HOURS=0)")
+		}
+	}
+	retentionEnabled := cfg.TrashRetentionEnabled && cfg.DBBackupEnabled
+	if retentionEnabled {
+		log.Printf("trash retention enabled (%d days, runs every %dh; Telegram files are kept)", cfg.TrashRetentionDays, cfg.TrashRetentionHours)
+	} else if cfg.TrashRetentionEnabled {
+		log.Println("trash retention disabled: NIMBUS_DB_BACKUP_ENABLED=false (a restorable snapshot is required)")
+	} else {
+		log.Println("trash retention disabled")
 	}
 	svc.ConfigureSocialOAuth(app.SocialOAuthConfig{
 		PublicBaseURL:   cfg.PublicBaseURL,
@@ -114,6 +128,9 @@ func main() {
 	})
 	if _, err := store.EnsureRoot(ctx); err != nil {
 		log.Fatalf("root: %v", err)
+	}
+	if retentionEnabled {
+		go runTrashRetention(ctx, svc, cfg.TrashRetentionDays, time.Duration(cfg.TrashRetentionHours)*time.Hour)
 	}
 
 	srv := &http.Server{
@@ -164,4 +181,87 @@ func main() {
 		_ = s3srv.Shutdown(shutdownCtx)
 	}
 	log.Println("nimbus stopped")
+}
+
+// runAutoDBBackup uploads a database snapshot after startup when no fresh
+// backup exists, then once per interval. Retention snapshots and manual
+// backups count too, so restarts do not create duplicate copies.
+func runAutoDBBackup(ctx context.Context, svc *dbbackup.Service, every time.Duration) {
+	if every <= 0 {
+		return
+	}
+	delay := 2 * time.Minute
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if wait := nextBackupDelay(svc, every, time.Now()); wait > 0 {
+			delay = wait
+			continue
+		}
+		entry, ran, err := svc.RunOnceIfDue(ctx, every)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("automatic database backup: %v (retrying in 30m)", err)
+			delay = 30 * time.Minute
+			continue
+		}
+		if !ran {
+			// A retention or manual backup finished while we were waiting.
+			delay = nextBackupDelay(svc, every, time.Now())
+			if delay <= 0 {
+				delay = time.Minute
+			}
+			continue
+		}
+		log.Printf("automatic database backup: uploaded %s (message %d, %d bytes)", entry.Name, entry.MessageID, entry.Size)
+		delay = every
+	}
+}
+
+// nextBackupDelay returns zero when a backup is due, or the time left until
+// the newest indexed backup is older than every.
+func nextBackupDelay(svc *dbbackup.Service, every time.Duration, now time.Time) time.Duration {
+	entries, err := svc.List()
+	if err != nil || len(entries) == 0 {
+		return 0
+	}
+	latest := entries[0].CreatedAt
+	for _, entry := range entries[1:] {
+		if entry.CreatedAt.After(latest) {
+			latest = entry.CreatedAt
+		}
+	}
+	elapsed := now.Sub(latest)
+	if elapsed < 0 || elapsed >= every {
+		return 0
+	}
+	return every - elapsed
+}
+
+// runTrashRetention waits for Telegram to settle, then runs metadata-only trash
+// cleanup once per interval. Failures (for example a missing pre-cleanup
+// backup) are retried sooner than the normal interval.
+func runTrashRetention(ctx context.Context, svc *app.Services, days int, every time.Duration) {
+	delay := time.Minute
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if _, err := svc.RunTrashRetention(ctx, days); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("trash retention: %v (retrying in 30m)", err)
+			delay = 30 * time.Minute
+			continue
+		}
+		delay = every
+	}
 }

@@ -376,6 +376,20 @@ export type StorageKindStats = { kind: string; count: number; bytes: number };
 export type StorageBucketStats = { channel_id: number; count: number; bytes: number };
 export type DayPoint = { day: string; count: number; bytes: number };
 
+export type TrashRetentionReport = {
+  ran_at: string;
+  days: number;
+  files: number;
+  folders: number;
+  bytes: number;
+  db_bytes_before: number;
+  db_bytes_after: number;
+  backup_channel_id?: number;
+  backup_message_id?: number;
+  blobs_kept: boolean;
+  note?: string;
+};
+
 export type StorageStats = {
   total_bytes: number;
   total_files: number;
@@ -385,11 +399,21 @@ export type StorageStats = {
   by_kind: StorageKindStats[] | null;
   by_channel: StorageBucketStats[] | null;
   daily: DayPoint[] | null;
+  trash_retention?: TrashRetentionReport | null;
 };
 
 export async function fetchStorageStats(token: string, days = 30) {
   return parse<StorageStats>(
     await fetch(`${API}/api/v1/stats/storage?days=${days}`, { headers: authHeaders(token) }),
+  );
+}
+
+export async function runTrashRetention(token: string) {
+  return parse<TrashRetentionReport>(
+    await fetch(`${API}/api/v1/maintenance/trash-retention`, {
+      method: "POST",
+      headers: authHeaders(token),
+    }),
   );
 }
 
@@ -479,9 +503,10 @@ export type ImportSummary = {
   warnings?: string[];
 };
 
-export async function importDatabaseBackup(token: string, file: File) {
+export async function importDatabaseBackup(token: string, file: File, mode: "merge" | "restore_deleted" = "merge") {
   const form = new FormData();
   form.append("file", file);
+  if (mode === "restore_deleted") form.append("mode", "restore_deleted");
   return parse<ImportSummary>(
     await fetch(`${API}/api/v1/backups/import`, {
       method: "POST",

@@ -76,12 +76,42 @@ func (s *Service) Enabled() bool {
 // RunOnce creates a snapshot, uploads it, records it in the local index, and
 // prunes old backups when keep > 0. It is safe to call concurrently.
 func (s *Service) RunOnce(ctx context.Context) (Entry, error) {
+	return s.RunOnceWithCaption(ctx, "")
+}
+
+// RunOnceWithCaption is RunOnce with an extra caption line. Maintenance jobs
+// use it to attach their report to the database snapshot.
+func (s *Service) RunOnceWithCaption(ctx context.Context, note string) (Entry, error) {
 	if !s.Enabled() {
 		return Entry{}, fmt.Errorf("%w: telegram database backup not configured", domain.ErrNotConfigured)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.runLocked(ctx, note)
+}
 
+// RunOnceIfDue uploads a snapshot only when the newest indexed backup is older
+// than interval. The check and upload share the service lock, so a concurrent
+// retention or manual backup is not duplicated. interval <= 0 disables the run.
+func (s *Service) RunOnceIfDue(ctx context.Context, interval time.Duration) (Entry, bool, error) {
+	if !s.Enabled() {
+		return Entry{}, false, fmt.Errorf("%w: telegram database backup not configured", domain.ErrNotConfigured)
+	}
+	if interval <= 0 {
+		return Entry{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx, err := s.loadIndex()
+	if err == nil && newestBackup(idx.Backups).Add(interval).After(s.now()) {
+		return Entry{}, false, nil
+	}
+	entry, err := s.runLocked(ctx, "")
+	return entry, err == nil, err
+}
+
+func (s *Service) runLocked(ctx context.Context, note string) (Entry, error) {
 	channelID, err := s.blobs.EnsureStorageChannel(ctx)
 	if err != nil {
 		return Entry{}, fmt.Errorf("ensure storage channel: %w", err)
@@ -110,6 +140,9 @@ func (s *Service) RunOnce(ctx context.Context) (Entry, error) {
 	}
 	name := fmt.Sprintf("%s-%s-%s.sqlite", s.prefix, created.Format("20060102T150405Z"), suffix)
 	caption := fmt.Sprintf("Nimbus database backup | %s | %d bytes | sha256:%s", created.Format(time.RFC3339), size, sum)
+	if note = strings.TrimSpace(note); note != "" {
+		caption += "\n" + note
+	}
 
 	f, err := os.Open(tmpPath)
 	if err != nil {
@@ -162,6 +195,16 @@ func (s *Service) record(entry Entry) error {
 	}
 	idx.Backups = append(idx.Backups, entry)
 	return s.saveIndex(idx)
+}
+
+func newestBackup(entries []Entry) time.Time {
+	var newest time.Time
+	for _, entry := range entries {
+		if entry.CreatedAt.After(newest) {
+			newest = entry.CreatedAt
+		}
+	}
+	return newest
 }
 
 func (s *Service) prune(ctx context.Context) {

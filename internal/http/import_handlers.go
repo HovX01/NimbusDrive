@@ -69,7 +69,12 @@ func (s *Server) importDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	summary, err := s.svc.DBImport.MergeDatabase(r.Context(), tmpName)
+	var summary domain.ImportSummary
+	if r.FormValue("mode") == "restore_deleted" {
+		summary, err = s.svc.DBImport.RestoreDeletedDatabase(r.Context(), tmpName)
+	} else {
+		summary, err = s.svc.DBImport.MergeDatabase(r.Context(), tmpName)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

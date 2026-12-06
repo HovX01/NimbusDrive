@@ -32,6 +32,10 @@ type Config struct {
 	DBBackupEnabled       bool
 	DBBackupPrefix        string
 	DBBackupKeep          int
+	DBBackupHours         int
+	TrashRetentionEnabled bool
+	TrashRetentionDays    int
+	TrashRetentionHours   int
 	BackupSecret          string
 	CORSOrigins           []string
 	PublicBaseURL         string
@@ -66,6 +70,10 @@ func Load() (Config, error) {
 		DBBackupEnabled:       getenvBool("NIMBUS_DB_BACKUP_ENABLED", true),
 		DBBackupPrefix:        getenv("NIMBUS_DB_BACKUP_PREFIX", "nimbus-db-backup"),
 		DBBackupKeep:          getenvInt("NIMBUS_DB_BACKUP_KEEP", 0),
+		DBBackupHours:         getenvInt("NIMBUS_DB_BACKUP_INTERVAL_HOURS", 24),
+		TrashRetentionEnabled: getenvBool("TRASH_RETENTION_ENABLED", true),
+		TrashRetentionDays:    getenvInt("TRASH_RETENTION_DAYS", 30),
+		TrashRetentionHours:   getenvInt("TRASH_RETENTION_INTERVAL_HOURS", 24),
 		BackupSecret:          strings.TrimSpace(os.Getenv("NIMBUS_BACKUP_SECRET")),
 		CORSOrigins:           splitCSV(getenv("CORS_ORIGINS", "http://localhost:5173")),
 		PublicBaseURL:         strings.TrimRight(strings.TrimSpace(os.Getenv("NIMBUS_PUBLIC_BASE_URL")), "/"),
@@ -138,6 +146,21 @@ func Load() (Config, error) {
 	}
 	if cfg.DBBackupKeep < 0 {
 		cfg.DBBackupKeep = 0
+	}
+	if cfg.DBBackupHours < 0 {
+		cfg.DBBackupHours = 0
+	}
+	if cfg.DBBackupHours > 8760 {
+		cfg.DBBackupHours = 8760
+	}
+	if cfg.TrashRetentionDays < 1 {
+		cfg.TrashRetentionDays = 30
+	}
+	if cfg.TrashRetentionDays > 3650 {
+		cfg.TrashRetentionDays = 3650
+	}
+	if cfg.TrashRetentionHours < 1 {
+		cfg.TrashRetentionHours = 24
 	}
 
 	if cfg.TelegramBotAPIURL != "" {

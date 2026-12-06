@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChartColumn, FileDigit, FolderOpen, Gauge, RadioTower } from "lucide-react";
-import { fetchStorageStats, type StorageStats } from "../api";
+import { ChartColumn, FileDigit, FolderOpen, Gauge, History, Loader2, RadioTower, RefreshCw } from "lucide-react";
+import { fetchStorageStats, runTrashRetention, type StorageStats } from "../api";
 import { formatBytes } from "../lib/files";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "./PageHeader";
 import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Progress } from "./ui/progress";
 import { Skeleton } from "./ui/skeleton";
 
@@ -41,6 +43,11 @@ function kindLabel(kind: string): string {
   }
 }
 
+function formatWhen(value: string): string {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString();
+}
+
 function StatCard({
   icon: Icon,
   label,
@@ -71,6 +78,9 @@ export function DashboardPage({ token }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [range, setRange] = useState<RangeKey>("30d");
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  const [retentionError, setRetentionError] = useState("");
+  const [retentionConfirm, setRetentionConfirm] = useState(false);
 
   const days = RANGES.find((r) => r.key === range)?.days ?? 30;
 
@@ -105,6 +115,20 @@ export function DashboardPage({ token }: Props) {
     () => Math.max(1, ...(stats?.daily ?? []).map((d) => d.bytes)),
     [stats],
   );
+
+  async function handleRetentionRun() {
+    setRetentionBusy(true);
+    setRetentionError("");
+    try {
+      await runTrashRetention(token);
+      const next = await fetchStorageStats(token, days);
+      setStats(next);
+    } catch (e) {
+      setRetentionError((e as Error).message);
+    } finally {
+      setRetentionBusy(false);
+    }
+  }
 
   if (loading && !stats) {
     return (
@@ -307,6 +331,116 @@ export function DashboardPage({ token }: Props) {
           )}
         </CardContent>
       </Card>
+
+      {/* Trash retention report */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <History className="h-4 w-4 text-muted-foreground" />
+            Trash retention
+          </CardTitle>
+          <CardDescription>
+            Expired trash is removed from the database after a restorable snapshot is uploaded to
+            Telegram. The original Telegram files are kept, so a backup can merge them back into Trash.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              Runs automatically in the background. You can also run it now.
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={retentionBusy}
+              onClick={() => setRetentionConfirm(true)}
+            >
+              {retentionBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="h-4 w-4" />
+              )}
+              {retentionBusy ? "Running…" : "Run now"}
+            </Button>
+          </div>
+          {retentionError && (
+            <p className="mb-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
+              {retentionError}
+            </p>
+          )}
+          {!s.trash_retention ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              No retention run has completed yet.
+            </p>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <div className="text-xs text-muted-foreground">Last run</div>
+                  <div className="mt-0.5 font-medium">{formatWhen(s.trash_retention.ran_at)}</div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Removed from database</div>
+                  <div className="mt-0.5 font-medium tabular-nums">
+                    {s.trash_retention.files.toLocaleString()} files ·{" "}
+                    {s.trash_retention.folders.toLocaleString()} folders
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Logical trash size</div>
+                  <div className="mt-0.5 font-medium tabular-nums">
+                    {formatBytes(s.trash_retention.bytes)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Database</div>
+                  <div className="mt-0.5 font-medium tabular-nums">
+                    {s.trash_retention.db_bytes_before > 0
+                      ? `${formatBytes(s.trash_retention.db_bytes_before)}${
+                          s.trash_retention.db_bytes_after > 0
+                            ? ` → ${formatBytes(s.trash_retention.db_bytes_after)}`
+                            : ""
+                        }`
+                      : "—"}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary">Retention: {s.trash_retention.days} days</Badge>
+                <Badge variant="secondary">
+                  {s.trash_retention.blobs_kept ? "Telegram files kept" : "Telegram files removed"}
+                </Badge>
+                {s.trash_retention.backup_message_id ? (
+                  <Badge variant="outline">
+                    Backup: message #{s.trash_retention.backup_message_id}
+                  </Badge>
+                ) : (
+                  <Badge variant="outline">No backup this run</Badge>
+                )}
+              </div>
+              {s.trash_retention.note && (
+                <p className="whitespace-pre-line rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
+                  {s.trash_retention.note}
+                </p>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {retentionConfirm && (
+        <ConfirmDialog
+          title="Run trash retention?"
+          message={`Remove database entries for trash older than ${s.trash_retention?.days ?? 30} days. Telegram files are kept and a database snapshot is uploaded first, so the entries can be restored.`}
+          confirmLabel="Run cleanup"
+          busy={retentionBusy}
+          onCancel={() => setRetentionConfirm(false)}
+          onConfirm={() => {
+            setRetentionConfirm(false);
+            void handleRetentionRun();
+          }}
+        />
+      )}
     </div>
   );
 }

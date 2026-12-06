@@ -128,4 +128,7 @@ type SocialOAuthConfigRepository interface {
 type DatabaseImporter interface {
 	SnapshotToFile(ctx context.Context, path string) error
 	MergeDatabase(ctx context.Context, sourcePath string) (ImportSummary, error)
+	// RestoreDeletedDatabase merges only trashed nodes (and any missing parent
+	// folders) from a snapshot, giving them a fresh trash retention window.
+	RestoreDeletedDatabase(ctx context.Context, sourcePath string) (ImportSummary, error)
 }

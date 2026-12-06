@@ -61,3 +61,46 @@ func TestLoadHonors50MiBBotChunkOverride(t *testing.T) {
 		t.Fatalf("bot chunk size = %d, want %d", cfg.ChunkSize, 50<<20)
 	}
 }
+
+func TestTrashRetentionDefaultsAndClamps(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("TRASH_RETENTION_ENABLED", "")
+	t.Setenv("TRASH_RETENTION_DAYS", "0")
+	t.Setenv("TRASH_RETENTION_INTERVAL_HOURS", "0")
+	t.Setenv("NIMBUS_DB_BACKUP_INTERVAL_HOURS", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.TrashRetentionEnabled || cfg.TrashRetentionDays != 30 || cfg.TrashRetentionHours != 24 {
+		t.Fatalf("retention defaults = %+v", cfg)
+	}
+	if cfg.DBBackupHours != 24 {
+		t.Fatalf("auto backup default = %d, want 24", cfg.DBBackupHours)
+	}
+
+	t.Setenv("TRASH_RETENTION_ENABLED", "false")
+	t.Setenv("TRASH_RETENTION_DAYS", "4000")
+	t.Setenv("TRASH_RETENTION_INTERVAL_HOURS", "6")
+	t.Setenv("NIMBUS_DB_BACKUP_INTERVAL_HOURS", "-1")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TrashRetentionEnabled || cfg.TrashRetentionDays != 3650 || cfg.TrashRetentionHours != 6 {
+		t.Fatalf("retention clamps = %+v", cfg)
+	}
+	if cfg.DBBackupHours != 0 {
+		t.Fatalf("negative auto backup interval = %d, want 0", cfg.DBBackupHours)
+	}
+
+	t.Setenv("NIMBUS_DB_BACKUP_INTERVAL_HOURS", "99999")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DBBackupHours != 8760 {
+		t.Fatalf("auto backup clamp = %d, want 8760", cfg.DBBackupHours)
+	}
+}

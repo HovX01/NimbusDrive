@@ -144,6 +144,9 @@ END;
 	if err := s.migrateSocial(); err != nil {
 		return err
 	}
+	if err := s.migrateMaintenance(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -903,7 +906,15 @@ GROUP BY 1 ORDER BY 1`, days-1)
 		}
 		st.Daily = append(st.Daily, d)
 	}
-	return st, daily.Err()
+	if err := daily.Err(); err != nil {
+		return st, err
+	}
+	if report, err := s.LastTrashRetentionReport(ctx); err == nil {
+		st.TrashRetention = &report
+	} else if !errors.Is(err, domain.ErrNotFound) {
+		return st, err
+	}
+	return st, nil
 }
 
 // Ensure Store implements ports.
@@ -911,6 +922,7 @@ var (
 	_ domain.NodeRepository        = (*Store)(nil)
 	_ domain.PartRepository        = (*Store)(nil)
 	_ domain.EditProjectRepository = (*Store)(nil)
+	_ domain.MaintenanceRepository = (*Store)(nil)
 )
 
 func (s *Store) String() string { return fmt.Sprintf("sqlite.Store(%p)", s) }

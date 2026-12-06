@@ -47,8 +47,13 @@ type Services struct {
 	Backup        *backup.Service
 	DBBackup      *dbbackup.Service
 	DBImport      domain.DatabaseImporter
+	Maintenance   domain.MaintenanceRepository
 	BackupSecret  string
-	s3Uploads     s3UploadLimiter
+	// TrashRetentionDays is the configured retention window for manual runs.
+	TrashRetentionDays int
+
+	retentionMu sync.Mutex
+	s3Uploads   s3UploadLimiter
 
 	fetchOnce sync.Once
 	fetchJobs *fetchHub

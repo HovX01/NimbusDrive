@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -21,21 +20,21 @@ func runBackupCommand(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	base := strings.TrimRight(strings.TrimSpace(os.Getenv("NIMBUS_BACKUP_URL")), "/")
-	if base == "" {
-		base = "http://127.0.0.1:" + cfg.Port
-	}
-	body, err := requestBackup(ctx, base, cfg.BackupSecret)
+	body, err := requestBackup(ctx, localAPIBase(cfg), cfg.BackupSecret)
 	if err != nil {
 		return err
 	}
+	printJSON(body)
+	return nil
+}
+
+func printJSON(body []byte) {
 	var pretty bytes.Buffer
 	if err := json.Indent(&pretty, body, "", "  "); err == nil {
 		fmt.Println(pretty.String())
-		return nil
+		return
 	}
 	fmt.Println(strings.TrimSpace(string(body)))
-	return nil
 }
 
 func requestBackup(ctx context.Context, base, backupSecret string) ([]byte, error) {

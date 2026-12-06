@@ -182,12 +182,13 @@ type DayPoint struct {
 // StorageStats is the aggregate dashboard payload: current size, object
 // counts, per-channel breakdown and a daily time series.
 type StorageStats struct {
-	TotalBytes   int64                `json:"total_bytes"`
-	TotalFiles   int64                `json:"total_files"`
-	TotalFolders int64                `json:"total_folders"`
-	TrashBytes   int64                `json:"trash_bytes"`
-	TrashFiles   int64                `json:"trash_files"`
-	ByKind       []StorageKindStats   `json:"by_kind"`
-	ByChannel    []StorageBucketStats `json:"by_channel"`
-	Daily        []DayPoint           `json:"daily"`
+	TotalBytes     int64                 `json:"total_bytes"`
+	TotalFiles     int64                 `json:"total_files"`
+	TotalFolders   int64                 `json:"total_folders"`
+	TrashBytes     int64                 `json:"trash_bytes"`
+	TrashFiles     int64                 `json:"trash_files"`
+	ByKind         []StorageKindStats    `json:"by_kind"`
+	ByChannel      []StorageBucketStats  `json:"by_channel"`
+	Daily          []DayPoint            `json:"daily"`
+	TrashRetention *TrashRetentionReport `json:"trash_retention,omitempty"`
 }

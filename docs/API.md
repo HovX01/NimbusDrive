@@ -338,7 +338,14 @@ DELETE /api/v1/trash         (empty trash)
 
 Snapshot `/data/nimbus.db` and upload it to the Telegram storage channel as a named `.sqlite` document.
 
-For Coolify, run the built-in command. It calls the running server over loopback, so a task in the Nimbus container needs no token:
+Nimbus uploads automatically after startup and then every `NIMBUS_DB_BACKUP_INTERVAL_HOURS` (default `24`). A fresh backup from a manual run or trash retention counts, so restarts do not create duplicates. Set it to `0` to disable automatic backups:
+
+```dotenv
+NIMBUS_DB_BACKUP_ENABLED=true
+NIMBUS_DB_BACKUP_INTERVAL_HOURS=24
+```
+
+For Coolify, the built-in command triggers one backup on demand. It calls the running server over loopback, so a task in the Nimbus container needs no token:
 
 ```bash
 /app/nimbus backup
@@ -372,7 +379,64 @@ Response:
 }
 ```
 
-`GET /api/v1/backups/telegram` lists locally indexed backups. Set `NIMBUS_DB_BACKUP_KEEP` to prune older backups (`0` keeps all). Restore by stopping Nimbus, replacing `/data/nimbus.db` with the downloaded snapshot, removing stale `nimbus.db-wal` / `nimbus.db-shm` files, and restarting.
+`GET /api/v1/backups/telegram` lists locally indexed backups. Set `NIMBUS_DB_BACKUP_KEEP` to prune older backups (`0` keeps all) and `NIMBUS_DB_BACKUP_INTERVAL_HOURS` to change the automatic interval (`0` disables the scheduler). Restore by stopping Nimbus, replacing `/data/nimbus.db` with the downloaded snapshot, removing stale `nimbus.db-wal` / `nimbus.db-shm` files, and restarting.
+
+### Trash retention
+
+Expired trash is removed from SQLite automatically. The default window is 30 days and the job runs once per day; both are configurable. Telegram messages are kept, so the files remain in the storage channel and can be restored from a snapshot.
+
+```dotenv
+TRASH_RETENTION_ENABLED=true
+TRASH_RETENTION_DAYS=30
+TRASH_RETENTION_INTERVAL_HOURS=24
+```
+
+Before deleting rows, Nimbus uploads a snapshot with a report caption (counts, logical size, DB size before cleanup, retention window). If the backup fails, the run aborts and nothing is deleted. Retention requires `NIMBUS_DB_BACKUP_ENABLED=true`; the automatic job stays off when backups are disabled. The dashboard reads the latest report from `GET /api/v1/stats/storage` and supports a manual run:
+
+```http
+POST /api/v1/maintenance/trash-retention
+X-Nimbus-Access: <access-secret>
+Authorization: Bearer <session-token>
+```
+
+```json
+{
+  "ran_at": "2026-12-06T03:00:00Z",
+  "days": 30,
+  "files": 120,
+  "folders": 14,
+  "bytes": 5368709120,
+  "db_bytes_before": 31457280,
+  "db_bytes_after": 28311552,
+  "backup_channel_id": -1001234567890,
+  "backup_message_id": 12345,
+  "blobs_kept": true,
+  "note": "Removed metadata for 134 trash items…"
+}
+```
+
+Retention compacts SQLite after deleting rows. To run that compaction manually, use the local CLI or the session endpoint:
+
+```bash
+/app/nimbus db vacuum
+```
+
+```http
+POST /api/v1/maintenance/compact
+X-Nimbus-Access: <access-secret>
+Authorization: Bearer <session-token>
+```
+
+```json
+{
+  "status": "compacted",
+  "db_bytes_before": 31457280,
+  "db_bytes_after": 28311552,
+  "reclaimed": 3145728
+}
+```
+
+The CLI calls the running server over loopback (or `NIMBUS_BACKUP_URL`), so it does not start a second Nimbus process on the same port.
 
 ### Merge an old database
 
@@ -382,7 +446,7 @@ Upload a Nimbus `.sqlite` snapshot and merge it into the live drive. The operati
 POST /api/v1/backups/import
 Content-Type: multipart/form-data
 X-Nimbus-Access: <access-secret>
-X-Nimbus-Key: <api-key>
+Authorization: Bearer <session-token>
 
 file=<nimbus-db-backup.sqlite>
 ```
@@ -390,11 +454,14 @@ file=<nimbus-db-backup.sqlite>
 ```bash
 curl -fsS -X POST "https://your-host/api/v1/backups/import" \
   -H "X-Nimbus-Access: $NIMBUS_ACCESS_SECRET" \
-  -H "X-Nimbus-Key: $NIMBUS_API_KEY" \
-  -F "file=@nimbus-db-backup.sqlite"
+  -H "Authorization: Bearer $NIMBUS_SESSION_TOKEN" \
+  -F "file=@nimbus-db-backup.sqlite" \
+  -F "mode=restore_deleted"
 ```
 
-Folders merge by name at the same path. Files with an existing content hash are skipped; same-name files with different content become `name (imported).ext`. Deleted/trash entries and unfinished uploads are skipped. File parts, hashes, shares, editor projects and supported app rows are remapped. The response is a summary:
+Folders merge by name at the same path. Files with an existing content hash are skipped; same-name files with different content become `name (imported).ext`. By default, deleted/trash entries and unfinished uploads are skipped. File parts, hashes, shares, editor projects and supported app rows are remapped.
+
+Add `mode=restore_deleted` to merge only deleted entries back into Trash. Nimbus recreates only the live folders needed to hold those entries, leaves ready files alone, refreshes the retention window, and preserves the original Telegram message IDs. Data rows, bot grants and social connections are not imported in this mode. The response is a summary:
 
 ```json
 {

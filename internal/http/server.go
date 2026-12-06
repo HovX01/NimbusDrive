@@ -82,6 +82,7 @@ func (s *Server) Router() http.Handler {
 		r.Get("/setup/status", s.setupStatus)
 		r.Get("/social/oauth/{provider}/callback", s.socialOAuthCallback)
 		r.Post("/backups/telegram/local", s.localTelegramBackup)
+		r.Post("/maintenance/compact/local", s.localCompact)
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.accessRequired)
@@ -162,6 +163,8 @@ func (s *Server) Router() http.Handler {
 				r.Post("/backups/telegram", s.startTelegramBackup)
 				r.Get("/backups/telegram", s.listTelegramBackups)
 				r.Post("/backups/import", s.importDatabase)
+				r.Post("/maintenance/trash-retention", s.runTrashRetention)
+				r.Post("/maintenance/compact", s.compactDatabase)
 				r.Get("/backups/{jobID}", s.backupStatus)
 				r.Get("/auth/me", s.me)
 				r.Get("/auth/avatar", s.avatar)

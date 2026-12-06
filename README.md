@@ -97,13 +97,20 @@ Run `go test ./internal/s3gw ./internal/app ./internal/store/sqlite` for gateway
 
 Nimbus can snapshot its SQLite metadata and upload it to the Telegram storage channel as a clearly named document. Filenames use `<prefix>-<UTC timestamp>-<random>.sqlite` (default prefix `nimbus-db-backup`), and the caption includes the timestamp, size, and SHA-256.
 
-The simplest trigger is the built-in command. It calls the running server over loopback, so a task in the Nimbus container needs no token or auth values:
+Automatic backups run after startup and then every `NIMBUS_DB_BACKUP_INTERVAL_HOURS` (default `24`). A restart does not create a duplicate when a newer backup already exists. Set the interval to `0` to disable the scheduler while keeping manual backups and the retention pre-cleanup snapshot:
+
+```dotenv
+NIMBUS_DB_BACKUP_ENABLED=true
+NIMBUS_DB_BACKUP_INTERVAL_HOURS=24
+```
+
+The built-in command still triggers one backup on demand. It calls the running server over loopback, so a task in the Nimbus container needs no token or auth values:
 
 ```bash
 /app/nimbus backup
 ```
 
-Use that as the Coolify scheduled task command. For a task in a separate container, set `NIMBUS_BACKUP_URL` and `NIMBUS_BACKUP_SECRET` (the value in `/data/backup.secret`). For an external trigger, the authenticated HTTP endpoint is also available:
+Use that as the Coolify scheduled task command if you prefer an external schedule. For a task in a separate container, set `NIMBUS_BACKUP_URL` and `NIMBUS_BACKUP_SECRET` (the value in `/data/backup.secret`). For an external trigger, the authenticated HTTP endpoint is also available:
 
 ```bash
 curl -fsS -X POST "https://your-host/api/v1/backups/telegram" \
@@ -112,6 +119,22 @@ curl -fsS -X POST "https://your-host/api/v1/backups/telegram" \
 ```
 
 The response includes the backup name, Telegram message ID, size, and SHA-256. `GET /api/v1/backups/telegram` lists locally indexed backups. Set `NIMBUS_DB_BACKUP_ENABLED=false` to disable, `NIMBUS_DB_BACKUP_PREFIX` to change the searchable name prefix, and `NIMBUS_DB_BACKUP_KEEP` to retain only the newest N backups (0 keeps all). To restore, stop Nimbus, replace `/data/nimbus.db` with the downloaded `.sqlite` snapshot, remove stale `nimbus.db-wal` / `nimbus.db-shm` files, and restart.
+
+### Trash retention
+
+Nimbus removes expired trash metadata automatically. The defaults are a 30-day window and one run per day:
+
+```dotenv
+TRASH_RETENTION_ENABLED=true
+TRASH_RETENTION_DAYS=30
+TRASH_RETENTION_INTERVAL_HOURS=24
+```
+
+Only database rows are deleted. The original Telegram messages are kept, so retention does not reduce Telegram storage; it reduces SQLite size. Before deleting anything, Nimbus uploads a database snapshot to the Telegram storage channel with a report caption (file/folder counts, logical trash size, DB size before cleanup, retention window, and restore hint). If that backup fails, the run is aborted and no rows are removed. Retention requires `NIMBUS_DB_BACKUP_ENABLED=true`; with backups disabled the scheduler stays off.
+
+The dashboard shows the last run, logical trash size purged, DB size before/after, and the backup message ID. A manual run is available from **Dashboard → Trash retention** (or `POST /api/v1/maintenance/trash-retention` with a session). Retention compacts SQLite after deleting rows; to run the same compaction manually, use `/app/nimbus db vacuum` or `POST /api/v1/maintenance/compact` with a session. The CLI calls the running server over loopback, so it does not start a second server on the same port.
+
+To bring purged entries back, download the snapshot from Telegram and use **Settings → Backup → Import old database** with **Restore trashed items only** enabled, or call the import endpoint with `mode=restore_deleted`. This merges only deleted files/folders back into Trash and gives them a fresh retention window; existing drive data is left alone.
 
 ### Merge an old database
 
@@ -124,6 +147,8 @@ Use **Settings → Backup → Import old database** to merge a `.sqlite` snapsho
 - File parts and hashes are remapped to the imported file IDs.
 - Shares, editor projects, data rows, bot grants, social accounts and OAuth configs are imported only when they do not already exist.
 
+With **Restore trashed items only** enabled, Nimbus imports just deleted entries and the live folders needed to place them back in Trash. Ready files stay untouched, and restored entries get a fresh retention window.
+
 A pre-import safety copy of the current database is written to `/data/import-backups` before the merge. To roll back, stop Nimbus, copy the pre-import file over `/data/nimbus.db`, remove `/data/nimbus.db-wal` and `/data/nimbus.db-shm` if present, then restart. The uploaded snapshot holds metadata and Telegram message references, not file bytes. Imported files open only while their original Telegram channel and messages remain available.
 
 The same merge is available over HTTP:
@@ -131,7 +156,7 @@ The same merge is available over HTTP:
 ```bash
 curl -fsS -X POST "https://your-host/api/v1/backups/import" \
   -H "X-Nimbus-Access: $NIMBUS_ACCESS_SECRET" \
-  -H "X-Nimbus-Key: $NIMBUS_API_KEY" \
+  -H "Authorization: Bearer $NIMBUS_SESSION_TOKEN" \
   -F "file=@nimbus-db-backup.sqlite"
 ```
 

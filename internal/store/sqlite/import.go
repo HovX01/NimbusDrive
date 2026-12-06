@@ -20,6 +20,17 @@ import (
 // Existing rows win; folders merge by name, duplicate files (same content hash)
 // are skipped, and conflicting file names are imported with a suffix.
 func (s *Store) MergeDatabase(ctx context.Context, sourcePath string) (domain.ImportSummary, error) {
+	return s.mergeDatabase(ctx, sourcePath, false)
+}
+
+// RestoreDeletedDatabase merges trashed nodes from a snapshot back into Trash.
+// Ready folders are merged as needed, but ready files are left alone. Restored
+// items get a fresh deleted_at so the retention window starts again.
+func (s *Store) RestoreDeletedDatabase(ctx context.Context, sourcePath string) (domain.ImportSummary, error) {
+	return s.mergeDatabase(ctx, sourcePath, true)
+}
+
+func (s *Store) mergeDatabase(ctx context.Context, sourcePath string, restoreDeleted bool) (domain.ImportSummary, error) {
 	var summary domain.ImportSummary
 	if strings.TrimSpace(sourcePath) == "" {
 		return summary, fmt.Errorf("%w: import file is required", domain.ErrValidation)
@@ -70,12 +81,34 @@ func (s *Store) MergeDatabase(ctx context.Context, sourcePath string) (domain.Im
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var restoreParents map[string]bool
+	if restoreDeleted {
+		restoreParents = restoreReadyParents(nodes)
+	}
 	idMap := map[string]string{"root": "root"}
 	for _, n := range orderedImportNodes(nodes) {
 		if n.ID == "root" {
 			continue
 		}
-		if n.Status != string(domain.StatusReady) {
+		if n.Status == string(domain.StatusPending) {
+			summary.NodesSkipped++
+			continue
+		}
+		if restoreDeleted {
+			switch n.Status {
+			case string(domain.StatusReady):
+				// Restoring must not resurrect live folders. Only ready
+				// folders on the path to a trashed node are recreated.
+				if n.Type != string(domain.NodeFolder) || !restoreParents[n.ID] {
+					continue
+				}
+			case string(domain.StatusDeleted):
+				// Restored below.
+			default:
+				summary.NodesSkipped++
+				continue
+			}
+		} else if n.Status != string(domain.StatusReady) {
 			summary.NodesSkipped++
 			continue
 		}
@@ -83,19 +116,47 @@ func (s *Store) MergeDatabase(ctx context.Context, sourcePath string) (domain.Im
 			summary.NodesSkipped++
 			continue
 		}
+		if restoreDeleted {
+			existingStatus, exists, err := importNodeStatus(ctx, tx, n.ID)
+			if err != nil {
+				return summary, err
+			}
+			if exists {
+				if existingStatus == string(domain.StatusDeleted) && n.Status == string(domain.StatusDeleted) {
+					// Still in Trash: restart its retention window instead of
+					// inserting a duplicate.
+					now := formatTime(time.Now().UTC())
+					if _, err := tx.ExecContext(ctx, `
+UPDATE nodes SET deleted_at = ?, updated_at = ? WHERE id = ?`, now, now, n.ID); err != nil {
+						return summary, err
+					}
+				}
+				idMap[n.ID] = n.ID
+				summary.NodesSkipped++
+				continue
+			}
+		}
 
 		parentID := "root"
 		if n.ParentID != "" && n.ParentID != "root" {
-			mapped, ok := idMap[n.ParentID]
-			if !ok {
+			switch {
+			case idMap[n.ParentID] != "":
+				parentID = idMap[n.ParentID]
+			case restoreDeleted && importNodeExists(ctx, tx, n.ParentID):
+				parentID = n.ParentID
+			case restoreDeleted:
+				// The original parent is gone. Keep the item in Trash at root
+				// rather than dropping it.
+				addImportWarning(&summary, "restored %q at the drive root because its parent is missing", n.Name)
+			default:
 				addImportWarning(&summary, "skipped %q: parent was not imported", n.Name)
 				summary.NodesSkipped++
 				continue
 			}
-			parentID = mapped
 		}
 
-		if n.Type == string(domain.NodeFolder) {
+		deleted := n.Status == string(domain.StatusDeleted)
+		if n.Type == string(domain.NodeFolder) && !deleted {
 			existingID, existingType, err := importChild(ctx, tx, parentID, n.Name)
 			if err != nil {
 				return summary, err
@@ -111,7 +172,25 @@ func (s *Store) MergeDatabase(ctx context.Context, sourcePath string) (domain.Im
 				name = uniqueImportName(ctx, tx, parentID, n.Name, false)
 			}
 			newID := importNodeID(ctx, tx, n.ID)
-			if err := insertImportNode(ctx, tx, newID, parentID, name, n); err != nil {
+			if err := insertImportNode(ctx, tx, newID, parentID, name, n, string(domain.StatusReady), ""); err != nil {
+				return summary, err
+			}
+			idMap[n.ID] = newID
+			summary.FoldersCreated++
+			continue
+		}
+
+		if n.Type == string(domain.NodeFolder) {
+			// Deleted folders keep their own subtree in Trash instead of
+			// merging into a live folder.
+			name := n.Name
+			if existingID, _, err := importChild(ctx, tx, parentID, n.Name); err != nil {
+				return summary, err
+			} else if existingID != "" {
+				name = uniqueImportName(ctx, tx, parentID, n.Name, false)
+			}
+			newID := importNodeID(ctx, tx, n.ID)
+			if err := insertImportNode(ctx, tx, newID, parentID, name, n, string(domain.StatusDeleted), formatTime(time.Now().UTC())); err != nil {
 				return summary, err
 			}
 			idMap[n.ID] = newID
@@ -121,7 +200,7 @@ func (s *Store) MergeDatabase(ctx context.Context, sourcePath string) (domain.Im
 
 		hash := hashes[n.ID]
 		if hash != "" {
-			existingID, err := importHashNode(ctx, tx, hash)
+			existingID, err := importHashNode(ctx, tx, hash, restoreDeleted)
 			if err != nil {
 				return summary, err
 			}
@@ -141,7 +220,13 @@ func (s *Store) MergeDatabase(ctx context.Context, sourcePath string) (domain.Im
 		}
 
 		newID := importNodeID(ctx, tx, n.ID)
-		if err := insertImportNode(ctx, tx, newID, parentID, name, n); err != nil {
+		status := string(domain.StatusReady)
+		deletedAt := ""
+		if deleted {
+			status = string(domain.StatusDeleted)
+			deletedAt = formatTime(time.Now().UTC())
+		}
+		if err := insertImportNode(ctx, tx, newID, parentID, name, n, status, deletedAt); err != nil {
 			return summary, err
 		}
 		idMap[n.ID] = newID
@@ -169,9 +254,16 @@ VALUES (?, ?, ?, ?, ?, ?)`, partID, newID, p.PartNo, p.MessageID, p.Size, p.Chan
 		}
 
 		if hash != "" {
-			res, err := tx.ExecContext(ctx, `
+			query := `
 INSERT INTO file_hashes (hash, node_id) VALUES (?, ?)
-ON CONFLICT(hash) DO UPDATE SET node_id = excluded.node_id`, hash, newID)
+ON CONFLICT(hash) DO UPDATE SET node_id = excluded.node_id`
+			if restoreDeleted {
+				// Never point an existing content hash at a trashed copy.
+				query = `
+INSERT INTO file_hashes (hash, node_id) VALUES (?, ?)
+ON CONFLICT(hash) DO NOTHING`
+			}
+			res, err := tx.ExecContext(ctx, query, hash, newID)
 			if err != nil {
 				return summary, err
 			}
@@ -187,14 +279,16 @@ ON CONFLICT(hash) DO UPDATE SET node_id = excluded.node_id`, hash, newID)
 	if err := importEditProjects(ctx, tx, src, idMap, &summary); err != nil {
 		return summary, err
 	}
-	if err := importDataRows(ctx, tx, src, &summary); err != nil {
-		return summary, err
-	}
-	if err := importBotGrants(ctx, tx, src, &summary); err != nil {
-		return summary, err
-	}
-	if err := importSocial(ctx, tx, src, &summary); err != nil {
-		return summary, err
+	if !restoreDeleted {
+		if err := importDataRows(ctx, tx, src, &summary); err != nil {
+			return summary, err
+		}
+		if err := importBotGrants(ctx, tx, src, &summary); err != nil {
+			return summary, err
+		}
+		if err := importSocial(ctx, tx, src, &summary); err != nil {
+			return summary, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -320,6 +414,34 @@ func orderedImportNodes(nodes []importNode) []importNode {
 	return out
 }
 
+// restoreReadyParents marks ready folders that are ancestors of a trashed
+// node. Those folders are needed to place restored items back in the tree;
+// every other ready row in the snapshot belongs to the live drive already.
+func restoreReadyParents(nodes []importNode) map[string]bool {
+	byID := make(map[string]importNode, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	needed := map[string]bool{}
+	for _, n := range nodes {
+		if n.Status != string(domain.StatusDeleted) {
+			continue
+		}
+		seen := map[string]bool{}
+		for parent := n.ParentID; parent != "" && parent != "root" && !seen[parent]; parent = byID[parent].ParentID {
+			seen[parent] = true
+			p, ok := byID[parent]
+			if !ok {
+				break
+			}
+			if p.Status == string(domain.StatusReady) && p.Type == string(domain.NodeFolder) {
+				needed[p.ID] = true
+			}
+		}
+	}
+	return needed
+}
+
 func loadImportHashes(ctx context.Context, db *sql.DB) (map[string]string, error) {
 	exists, err := importTableExists(ctx, db, "file_hashes")
 	if err != nil || !exists {
@@ -409,7 +531,12 @@ func importNodeID(ctx context.Context, tx *sql.Tx, preferred string) string {
 	return uuid.NewString()
 }
 
-func importHashNode(ctx context.Context, tx *sql.Tx, hash string) (string, error) {
+func importHashNode(ctx context.Context, tx *sql.Tx, hash string, restoreDeleted bool) (string, error) {
+	if restoreDeleted {
+		// Restoring trash is intentional: keep the trashed copy even when an
+		// identical ready file exists elsewhere in the drive.
+		return "", nil
+	}
 	var id string
 	err := tx.QueryRowContext(ctx, `
 SELECT n.id FROM file_hashes h JOIN nodes n ON n.id = h.node_id
@@ -420,12 +547,35 @@ WHERE h.hash = ? AND n.status = 'ready' LIMIT 1`, hash).Scan(&id)
 	return id, err
 }
 
+func importNodeExists(ctx context.Context, tx *sql.Tx, id string) bool {
+	if id == "" {
+		return false
+	}
+	var n int
+	return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE id = ?`, id).Scan(&n) == nil && n > 0
+}
+
+func importNodeStatus(ctx context.Context, tx *sql.Tx, id string) (string, bool, error) {
+	if id == "" {
+		return "", false, nil
+	}
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT status FROM nodes WHERE id = ?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return status, true, nil
+}
+
 func importPartIDExists(ctx context.Context, tx *sql.Tx, id string) bool {
 	var n int
 	return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_parts WHERE id = ?`, id).Scan(&n) == nil && n > 0
 }
 
-func insertImportNode(ctx context.Context, tx *sql.Tx, id, parentID, name string, n importNode) error {
+func insertImportNode(ctx context.Context, tx *sql.Tx, id, parentID, name string, n importNode, status, deletedAt string) error {
 	created, updated := n.CreatedAt, n.UpdatedAt
 	if created == "" || updated == "" {
 		now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -436,10 +586,14 @@ func insertImportNode(ctx context.Context, tx *sql.Tx, id, parentID, name string
 			updated = now
 		}
 	}
+	var deleted any
+	if deletedAt != "" {
+		deleted = deletedAt
+	}
 	_, err := tx.ExecContext(ctx, `
-INSERT INTO nodes (id, parent_id, name, type, mime_type, size, status, channel_id, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?)`,
-		id, parentID, name, n.Type, n.MimeType, n.Size, n.ChannelID, created, updated)
+INSERT INTO nodes (id, parent_id, name, type, mime_type, size, status, channel_id, deleted_at, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, parentID, name, n.Type, n.MimeType, n.Size, status, n.ChannelID, deleted, created, updated)
 	return err
 }
 

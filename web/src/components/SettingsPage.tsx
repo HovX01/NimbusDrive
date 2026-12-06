@@ -90,6 +90,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
   const [importMessage, setImportMessage] = useState("");
   const [importError, setImportError] = useState("");
   const [importResult, setImportResult] = useState<ImportSummary | null>(null);
+  const [restoreDeleted, setRestoreDeleted] = useState(false);
   const [s3, setS3] = useState<{
     enabled: boolean;
     region: string;
@@ -296,10 +297,12 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
     setImportMessage("");
     setImportResult(null);
     try {
-      const result = await importDatabaseBackup(token, importFile);
+      const result = await importDatabaseBackup(token, importFile, restoreDeleted ? "restore_deleted" : "merge");
       setImportResult(result);
       setImportMessage(
-        `Merged ${result.files_imported} files, ${result.folders_created} folders and ${result.parts_imported} parts.`,
+        restoreDeleted
+          ? `Restored ${result.files_imported} files and ${result.folders_created} folders from the backup.`
+          : `Merged ${result.files_imported} files, ${result.folders_created} folders and ${result.parts_imported} parts.`,
       );
       setImportFile(null);
       onDatabaseImported?.();
@@ -623,6 +626,18 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                   <AlertDescription>{importMessage}</AlertDescription>
                 </Alert>
               )}
+              <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+                <div className="min-w-0">
+                  <Label htmlFor="restore-deleted" className="text-sm">
+                    Restore trashed items only
+                  </Label>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Merge only deleted files and folders from the backup back into Trash. Existing drive
+                    items are left alone, and restored items get a fresh retention window.
+                  </p>
+                </div>
+                <Switch id="restore-deleted" checked={restoreDeleted} onCheckedChange={setRestoreDeleted} />
+              </div>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Input
                   type="file"
@@ -632,7 +647,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                 />
                 <Button disabled={!importFile || importBusy} onClick={() => void handleImportDatabase()}>
                   {importBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                  {importBusy ? "Merging…" : "Merge database"}
+                  {importBusy ? (restoreDeleted ? "Restoring…" : "Merging…") : restoreDeleted ? "Restore to Trash" : "Merge database"}
                 </Button>
               </div>
               {importResult && (
