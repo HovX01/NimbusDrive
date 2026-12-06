@@ -21,7 +21,7 @@ func TestLoadChunkDefaultsAndCap(t *testing.T) {
 	}
 }
 
-func TestLoadHonorsChunkSizeAndCapsOversize(t *testing.T) {
+func TestLoadHonorsChunkSizeAndCapsAtTelegramLimit(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("UPLOAD_WORKERS", "2")
 	t.Setenv("TELEGRAM_BOT_API_URL", "")
@@ -33,7 +33,9 @@ func TestLoadHonorsChunkSizeAndCapsOversize(t *testing.T) {
 	}{
 		{"20971520", 20 << 20},
 		{"52428800", 50 << 20},
-		{"209715200", 50 << 20},
+		{"209715200", 200 << 20},
+		{"2097152000", 2000 << 20},
+		{"3221225472", 2000 << 20},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
 			t.Setenv("CHUNK_SIZE", tc.value)

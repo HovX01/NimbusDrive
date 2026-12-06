@@ -171,9 +171,10 @@ func Load() (Config, error) {
 		}
 	}
 
-	// Every worker holds one chunk in memory. Cap stale deployments so a
-	// leftover 200 MiB value cannot reserve hundreds of MiB per upload.
-	const maxChunkSize = 50 << 20
+	// Every worker holds one chunk in memory, so large values are expensive but
+	// valid. Cap at Telegram's practical document limit instead of silently
+	// ignoring an operator's explicit CHUNK_SIZE (for example 200 MiB).
+	const maxChunkSize = 2000 << 20
 	if cfg.ChunkSize > maxChunkSize {
 		cfg.ChunkSize = maxChunkSize
 	}

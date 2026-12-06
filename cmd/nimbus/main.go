@@ -42,6 +42,7 @@ func main() {
 	}
 	defer store.Close()
 	log.Printf("database ready in %s", time.Since(dbStart).Round(time.Millisecond))
+	log.Printf("telegram chunk size: %d bytes (%d MiB), upload workers: %d", cfg.ChunkSize, cfg.ChunkSize>>20, cfg.UploadWorkers)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
