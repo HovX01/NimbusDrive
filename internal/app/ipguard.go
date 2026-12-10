@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -40,24 +41,32 @@ const (
 )
 
 // IPGuard evaluates client IPs against the whitelist/blacklist and sends
-// one Telegram alert per newly seen IP.
+// one Telegram alert per newly seen IP. Mode and trusted proxies can be
+// overridden live from Settings → Security (persisted in the DB); the
+// constructor values from the environment are the fallback ("environment"
+// source). Concurrent access is safe.
 type IPGuard struct {
 	Repo          domain.IPGuardRepository
-	Mode          IPGuardMode
 	AllowStatic   []string // normalized IPs/CIDRs from NIMBUS_IP_ALLOWLIST
 	BlockStatic   []string // normalized IPs/CIDRs from NIMBUS_IP_BLOCKLIST
 	Notify        func(ctx context.Context, text string) error
 	NotifyChannel string // human-readable channel name for status/docs
-	// TrustedProxies are the only peers whose X-Forwarded-For / X-Real-IP
-	// headers are believed (NIMBUS_TRUSTED_PROXIES). Nil means defaults.
-	TrustedProxies []netip.Prefix
 
-	mu            sync.Mutex
-	cache         map[string]ipGuardCacheEntry
-	alertTimes    []time.Time
-	alertAttempts map[string]time.Time
-	async         bool
-	now           func() time.Time
+	mu         sync.Mutex
+	mode       IPGuardMode
+	envMode    IPGuardMode
+	modeFromUI bool
+	// trustedProxies are the only peers whose X-Forwarded-For / X-Real-IP
+	// headers are believed. Nil means "unset" (environment/defaults apply
+	// at resolution time); a non-nil empty slice means trust nobody.
+	trustedProxies []netip.Prefix
+	envProxies     []string // normalized env list (empty = defaults)
+	trustedFromUI  bool
+	cache          map[string]ipGuardCacheEntry
+	alertTimes     []time.Time
+	alertAttempts  map[string]time.Time
+	async          bool
+	now            func() time.Time
 }
 
 type ipGuardCacheEntry struct {
@@ -89,7 +98,8 @@ func NewIPGuard(repo domain.IPGuardRepository, mode IPGuardMode, allowStatic, bl
 	}
 	g := &IPGuard{
 		Repo:          repo,
-		Mode:          mode,
+		mode:          mode,
+		envMode:       mode,
 		Notify:        notify,
 		NotifyChannel: notifyChannel,
 		cache:         map[string]ipGuardCacheEntry{},
@@ -107,11 +117,74 @@ func NewIPGuard(repo domain.IPGuardRepository, mode IPGuardMode, allowStatic, bl
 			g.BlockStatic = append(g.BlockStatic, normalized)
 		}
 	}
-	g.TrustedProxies = ParseTrustedProxies(trustedProxies)
+	for _, s := range trustedProxies {
+		if normalized, err := domain.NormalizeIPNetwork(s); err == nil {
+			g.envProxies = append(g.envProxies, normalized)
+		}
+	}
+	if len(g.envProxies) > 0 {
+		g.trustedProxies = ParseTrustedProxies(g.envProxies)
+	}
 	return g
 }
 
-func (g *IPGuard) Enabled() bool { return g != nil && g.Mode != IPGuardOff && g.Mode != "" }
+// CurrentMode returns the effective mode (UI override if saved, else env).
+func (g *IPGuard) CurrentMode() IPGuardMode {
+	if g == nil {
+		return IPGuardOff
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.mode
+}
+
+// CurrentTrustedProxies returns the effective trusted-proxy prefixes.
+// Nil means unset (defaults apply); empty means trust nobody. Callers must
+// not mutate the returned slice.
+func (g *IPGuard) CurrentTrustedProxies() []netip.Prefix {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.trustedProxies
+}
+
+func (g *IPGuard) Enabled() bool {
+	return g != nil && g.CurrentMode() != IPGuardOff && g.CurrentMode() != ""
+}
+
+// ApplyPersistedSettings applies UI-saved settings over the environment
+// defaults. Empty mode / TrustedSet=false fall back to the env values.
+func (g *IPGuard) ApplyPersistedSettings(settings domain.IPGuardSettings) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if settings.Mode != "" {
+		switch IPGuardMode(settings.Mode) {
+		case IPGuardOff, IPGuardMonitor, IPGuardEnforce:
+			g.mode = IPGuardMode(settings.Mode)
+			g.modeFromUI = true
+		}
+	} else {
+		g.mode = g.envMode
+		g.modeFromUI = false
+	}
+	if settings.TrustedSet {
+		g.trustedProxies = ParseTrustedProxies(settings.TrustedProxies) // non-nil even when empty
+		g.trustedFromUI = true
+	} else {
+		g.trustedFromUI = false
+		if len(g.envProxies) > 0 {
+			g.trustedProxies = ParseTrustedProxies(g.envProxies)
+		} else {
+			g.trustedProxies = nil
+		}
+	}
+	g.mu.Unlock()
+	g.Invalidate()
+}
 
 // --- trusted proxies / real client IP ---
 
@@ -170,12 +243,14 @@ func remoteAddrIP(remoteAddr string) (netip.Addr, string, bool) {
 // X-Forwarded-For chain is walked right-to-left skipping trusted proxies,
 // and the first untrusted address is the client. When every hop is trusted
 // the leftmost address wins. Direct (untrusted) peers cannot spoof headers.
+// A nil trusted list means "unset" and falls back to the defaults; a
+// non-nil empty list trusts nobody.
 func ResolveClientIP(r *http.Request, trusted []netip.Prefix) string {
 	remote, _, ok := remoteAddrIP(r.RemoteAddr)
 	if !ok {
 		return strings.TrimSpace(r.RemoteAddr)
 	}
-	if len(trusted) == 0 {
+	if trusted == nil {
 		trusted = DefaultTrustedProxyPrefixes()
 	}
 	if !isTrustedProxy(remote, trusted) {
@@ -222,13 +297,14 @@ func (g *IPGuard) staticDecision(addr netip.Addr) (domain.IPGuardDecision, bool)
 // fail open in monitor mode and closed in enforce mode; the returned error
 // is for logging only.
 func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (IPCheck, error) {
+	mode := g.CurrentMode()
 	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
 	if err != nil {
 		// Unparseable peer (e.g. a unix socket): never track or block it.
-		return IPCheck{IP: ipStr, Mode: g.Mode, Allowed: true, Known: true, Reason: "unparseable peer"}, nil
+		return IPCheck{IP: ipStr, Mode: mode, Allowed: true, Known: true, Reason: "unparseable peer"}, nil
 	}
 	addr = addr.Unmap()
-	check := IPCheck{IP: addr.String(), Mode: g.Mode}
+	check := IPCheck{IP: addr.String(), Mode: mode}
 	if addr.IsLoopback() {
 		check.Allowed, check.Known, check.Reason = true, true, "loopback"
 		return check, nil
@@ -252,14 +328,14 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 		return check, nil
 	}
 	if g.Repo == nil {
-		check.Allowed = g.Mode != IPGuardEnforce
+		check.Allowed = mode != IPGuardEnforce
 		check.Pending = !check.Allowed
 		check.Reason = "no ip guard repository"
 		return check, fmt.Errorf("ip guard repository is nil")
 	}
 	entries, err := g.Repo.ListIPGuardEntries(ctx)
 	if err != nil {
-		check.Allowed = g.Mode != IPGuardEnforce
+		check.Allowed = mode != IPGuardEnforce
 		check.Pending = !check.Allowed
 		check.Reason = "lookup failed"
 		return check, err
@@ -291,7 +367,7 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 				Address: addr.String(), LastSeenAt: now, LastPath: path, LastUserAgent: userAgent,
 			})
 			if recErr != nil {
-				check.Allowed = g.Mode != IPGuardEnforce
+				check.Allowed = mode != IPGuardEnforce
 				check.Reason = "record failed"
 				return check, recErr
 			}
@@ -299,7 +375,7 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 		}
 		check.Entry = matched
 		check.Known = true
-		applyDecision(&check, matched.Decision, g.Mode)
+		applyDecision(&check, matched.Decision, mode)
 		g.storeCache(addr.String(), check, now)
 		if matched.Decision == domain.IPGuardPending && matched.NotifiedAt == nil {
 			g.maybeNotify(*matched)
@@ -312,14 +388,14 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 		FirstSeenAt: now, LastSeenAt: now, LastPath: path, LastUserAgent: userAgent,
 	})
 	if recErr != nil {
-		check.Allowed = g.Mode != IPGuardEnforce
+		check.Allowed = mode != IPGuardEnforce
 		check.Pending = !check.Allowed
 		check.Reason = "record failed"
 		return check, recErr
 	}
 	check.Entry = &recorded
 	check.Known = !created
-	applyDecision(&check, domain.IPGuardPending, g.Mode)
+	applyDecision(&check, domain.IPGuardPending, mode)
 	g.storeCache(addr.String(), check, now)
 	if recorded.NotifiedAt == nil {
 		g.maybeNotify(recorded)
@@ -426,7 +502,7 @@ func (g *IPGuard) maybeNotify(entry domain.IPGuardEntry) {
 	g.alertAttempts[entry.Address] = now
 	g.mu.Unlock()
 
-	text := FormatIPGuardAlert(entry, g.Mode)
+	text := FormatIPGuardAlert(entry, g.CurrentMode())
 	send := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -439,7 +515,7 @@ func (g *IPGuard) maybeNotify(entry domain.IPGuardEntry) {
 				log.Printf("ip guard: marking %s notified failed: %v", entry.Address, err)
 			}
 		}
-		log.Printf("ip guard: new ip %s reported to telegram (mode %s)", entry.Address, g.Mode)
+		log.Printf("ip guard: new ip %s reported to telegram (mode %s)", entry.Address, g.CurrentMode())
 	}
 	if g.async {
 		go send()
@@ -484,34 +560,64 @@ func (g *IPGuard) NotifyNow(ctx context.Context, text string) error {
 // --- management API used by Settings → Security ---
 
 type IPGuardStatus struct {
-	Mode            IPGuardMode           `json:"mode"`
-	AlertConfigured bool                  `json:"alert_configured"`
-	AlertChannel    string                `json:"alert_channel,omitempty"`
-	CurrentIP       string                `json:"current_ip,omitempty"`
-	EnvAllow        []string              `json:"env_allow"`
-	EnvBlock        []string              `json:"env_block"`
-	TrustedProxies  []string              `json:"trusted_proxies,omitempty"`
-	PendingCount    int                   `json:"pending_count"`
-	Entries         []domain.IPGuardEntry `json:"entries"`
+	Mode                 IPGuardMode           `json:"mode"`
+	ModeSource           string                `json:"mode_source"` // "ui" | "environment"
+	EnvMode              IPGuardMode           `json:"env_mode"`
+	AlertConfigured      bool                  `json:"alert_configured"`
+	AlertChannel         string                `json:"alert_channel,omitempty"`
+	CurrentIP            string                `json:"current_ip,omitempty"`
+	EnvAllow             []string              `json:"env_allow"`
+	EnvBlock             []string              `json:"env_block"`
+	TrustedProxies       []string              `json:"trusted_proxies"`
+	TrustedProxiesSource string                `json:"trusted_proxies_source"` // "ui" | "environment" | "defaults"
+	EnvTrustedProxies    []string              `json:"env_trusted_proxies"`
+	PendingCount         int                   `json:"pending_count"`
+	Entries              []domain.IPGuardEntry `json:"entries"`
 }
 
 func (s *Services) IPGuardStatus(ctx context.Context, currentIP string) (IPGuardStatus, error) {
-	status := IPGuardStatus{EnvAllow: []string{}, EnvBlock: []string{}, Entries: []domain.IPGuardEntry{}}
+	status := IPGuardStatus{
+		Mode: IPGuardOff, ModeSource: "environment", TrustedProxiesSource: "defaults",
+		EnvAllow: []string{}, EnvBlock: []string{}, EnvTrustedProxies: []string{},
+		TrustedProxies: []string{}, Entries: []domain.IPGuardEntry{},
+	}
 	g := s.IPGuard
 	if g == nil {
-		status.Mode = IPGuardOff
 		status.CurrentIP = currentIP
 		return status, nil
 	}
-	status.Mode = g.Mode
+	g.mu.Lock()
+	status.Mode = g.mode
+	status.EnvMode = g.envMode
+	if g.modeFromUI {
+		status.ModeSource = "ui"
+	} else {
+		status.ModeSource = "environment"
+	}
+	status.EnvTrustedProxies = append(status.EnvTrustedProxies, g.envProxies...)
+	trusted := g.trustedProxies
+	trustedFromUI := g.trustedFromUI
+	envHasProxies := len(g.envProxies) > 0
+	g.mu.Unlock()
 	status.AlertConfigured = g.Notify != nil
 	status.AlertChannel = g.NotifyChannel
 	status.CurrentIP = currentIP
 	status.EnvAllow = append(status.EnvAllow, g.AllowStatic...)
 	status.EnvBlock = append(status.EnvBlock, g.BlockStatic...)
-	trusted := g.TrustedProxies
-	if len(trusted) == 0 {
+	switch {
+	case trustedFromUI:
+		status.TrustedProxiesSource = "ui"
+	case envHasProxies:
+		status.TrustedProxiesSource = "environment"
+	default:
+		status.TrustedProxiesSource = "defaults"
 		trusted = DefaultTrustedProxyPrefixes()
+	}
+	if trusted == nil {
+		trusted = []netip.Prefix{}
+		if !trustedFromUI && !envHasProxies {
+			trusted = DefaultTrustedProxyPrefixes()
+		}
 	}
 	for _, prefix := range trusted {
 		status.TrustedProxies = append(status.TrustedProxies, prefix.String())
@@ -530,6 +636,95 @@ func (s *Services) IPGuardStatus(ctx context.Context, currentIP string) (IPGuard
 		}
 	}
 	return status, nil
+}
+
+// IPGuardSettingsUpdate carries the UI settings form. Nil pointers leave
+// that setting unchanged; Reset clears both UI overrides back to the
+// environment values.
+type IPGuardSettingsUpdate struct {
+	Mode           *string   `json:"mode"`
+	TrustedProxies *[]string `json:"trusted_proxies"`
+	Reset          bool      `json:"reset"`
+}
+
+const ipGuardMaxTrustedProxies = 50
+
+// UpdateIPGuardSettings persists UI settings and applies them immediately
+// (no restart). Saving an empty trusted-proxies list explicitly trusts
+// nobody; Reset returns mode and proxies to the environment values.
+func (s *Services) UpdateIPGuardSettings(ctx context.Context, upd IPGuardSettingsUpdate) (domain.IPGuardSettings, error) {
+	g := s.IPGuard
+	if g == nil || g.Repo == nil {
+		return domain.IPGuardSettings{}, fmt.Errorf("%w: ip guard is not configured", domain.ErrNotConfigured)
+	}
+	current, err := g.Repo.GetIPGuardSettings(ctx)
+	if err != nil && !isNotFound(err) {
+		return domain.IPGuardSettings{}, err
+	}
+	if err != nil {
+		current = domain.IPGuardSettings{TrustedProxies: []string{}}
+	}
+	if upd.Reset {
+		current.Mode = ""
+		current.TrustedProxies = []string{}
+		current.TrustedSet = false
+	} else {
+		if upd.Mode != nil {
+			if *upd.Mode == "" {
+				// mode:"" explicitly clears the UI override (back to env).
+				current.Mode = ""
+			} else {
+				switch IPGuardMode(*upd.Mode) {
+				case IPGuardOff, IPGuardMonitor, IPGuardEnforce:
+					current.Mode = *upd.Mode
+				default:
+					return domain.IPGuardSettings{}, fmt.Errorf("%w: mode must be monitor, enforce or off", domain.ErrValidation)
+				}
+			}
+		}
+		if upd.TrustedProxies != nil {
+			normalized, err := normalizeTrustedProxyList(*upd.TrustedProxies)
+			if err != nil {
+				return domain.IPGuardSettings{}, err
+			}
+			current.TrustedProxies = normalized
+			current.TrustedSet = true
+		}
+	}
+	saved, err := g.Repo.SaveIPGuardSettings(ctx, current)
+	if err != nil {
+		return domain.IPGuardSettings{}, err
+	}
+	g.ApplyPersistedSettings(saved)
+	log.Printf("ip guard: ui settings saved (mode=%q trusted_set=%v proxies=%v)", saved.Mode, saved.TrustedSet, saved.TrustedProxies)
+	return saved, nil
+}
+
+func normalizeTrustedProxyList(values []string) ([]string, error) {
+	if len(values) > ipGuardMaxTrustedProxies {
+		return nil, fmt.Errorf("%w: at most %d trusted proxies allowed", domain.ErrValidation, ipGuardMaxTrustedProxies)
+	}
+	out := []string{}
+	seen := map[string]bool{}
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		normalized, err := domain.NormalizeIPNetwork(v)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid trusted proxy %q", domain.ErrValidation, v)
+		}
+		if !seen[normalized] {
+			seen[normalized] = true
+			out = append(out, normalized)
+		}
+	}
+	return out, nil
+}
+
+func isNotFound(err error) bool {
+	return errors.Is(err, domain.ErrNotFound)
 }
 
 func (s *Services) ListIPGuardEntries(ctx context.Context) ([]domain.IPGuardEntry, error) {

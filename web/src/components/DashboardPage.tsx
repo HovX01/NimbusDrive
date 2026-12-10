@@ -54,15 +54,19 @@ function StatCard({
   value,
   hint,
   tint,
+  hero = false,
+  className,
 }: {
   icon: typeof Gauge;
   label: string;
   value: string;
   hint?: string;
   tint?: string;
+  hero?: boolean;
+  className?: string;
 }) {
   return (
-    <Card className="transition-colors hover:border-primary/40">
+    <Card className={cn("h-full transition-colors hover:border-primary/40", className)}>
       <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
         <CardTitle className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground">{label}</CardTitle>
         <span className={cn("grid h-8 w-8 place-items-center rounded-lg", tint ?? "bg-primary/12 text-primary")}>
@@ -70,7 +74,7 @@ function StatCard({
         </span>
       </CardHeader>
       <CardContent>
-        <div className="font-display text-[28px] font-extrabold leading-none tabular-nums">{value}</div>
+        <div className={cn("font-display font-extrabold leading-none tabular-nums", hero ? "text-[40px]" : "text-[28px]")}>{value}</div>
         {hint && <p className="mt-1.5 text-xs text-muted-foreground">{hint}</p>}
       </CardContent>
     </Card>
@@ -190,15 +194,18 @@ export function DashboardPage({ token }: Props) {
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-12">
         <StatCard
+          hero
+          className="sm:col-span-2 lg:col-span-5"
           tint="bg-primary/12 text-primary"
           icon={Gauge}
           label="Stored"
           value={formatBytes(s.total_bytes)}
-          hint={`${s.total_files.toLocaleString()} files`}
+          hint={`${s.total_files.toLocaleString()} files · ${s.total_folders.toLocaleString()} folders`}
         />
         <StatCard
+          className="lg:col-span-3"
           tint="bg-violet-400/12 text-violet-300"
           icon={FileDigit}
           label="Files"
@@ -206,13 +213,7 @@ export function DashboardPage({ token }: Props) {
           hint={`${s.total_folders.toLocaleString()} folders`}
         />
         <StatCard
-          tint="bg-teal-400/12 text-teal-300"
-          icon={RadioTower}
-          label="Telegram channels"
-          value={(s.by_channel?.length ?? 0).toLocaleString()}
-          hint="channels holding file bytes"
-        />
-        <StatCard
+          className="lg:col-span-4"
           tint="bg-amber-400/12 text-amber-300"
           icon={FolderOpen}
           label="In trash"
@@ -221,9 +222,9 @@ export function DashboardPage({ token }: Props) {
         />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid items-start gap-4 lg:grid-cols-12">
         {/* Activity — inline CSS bars, no chart dependency */}
-        <Card>
+        <Card className="self-start lg:col-span-7">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <ChartColumn className="h-4 w-4 text-muted-foreground" />
@@ -258,7 +259,7 @@ export function DashboardPage({ token }: Props) {
         </Card>
 
         {/* Breakdown by kind */}
-        <Card>
+        <Card className="self-start lg:col-span-5">
           <CardHeader>
             <CardTitle className="text-base">By file type</CardTitle>
             <CardDescription>Ready files only</CardDescription>
@@ -297,10 +298,19 @@ export function DashboardPage({ token }: Props) {
         </Card>
       </div>
 
+      <div className="grid items-start gap-4 lg:grid-cols-12">
       {/* Per-channel breakdown */}
-      <Card>
+      <Card className="self-start lg:col-span-7">
         <CardHeader>
-          <CardTitle className="text-base">By Telegram channel</CardTitle>
+          <div className="flex items-start justify-between gap-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <RadioTower className="h-4 w-4 text-muted-foreground" />
+              By Telegram channel
+            </CardTitle>
+            <Badge variant="secondary" className="shrink-0 tabular-nums">
+              {(s.by_channel?.length ?? 0).toLocaleString()} channels
+            </Badge>
+          </div>
           <CardDescription>
             Bytes are stored as documents across channels. The S3 gateway keeps
             its own separate buckets.
@@ -341,7 +351,7 @@ export function DashboardPage({ token }: Props) {
       </Card>
 
       {/* Trash retention report */}
-      <Card>
+      <Card className="self-start lg:col-span-5">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <History className="h-4 w-4 text-muted-foreground" />
@@ -435,6 +445,8 @@ export function DashboardPage({ token }: Props) {
           )}
         </CardContent>
       </Card>
+
+      </div>
 
       {retentionConfirm && (
         <ConfirmDialog

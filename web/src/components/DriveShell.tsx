@@ -38,6 +38,7 @@ import { HeaderLeadingContext } from "./PageHeader";
 import { cn } from "@/lib/utils";
 import { BrandMark } from "./BrandMark";
 import { DriveCard } from "./DriveCard";
+import { InspectorPanel } from "./InspectorPanel";
 import { FileThumb, KindIcon } from "./FileThumb";
 import { PreviewModal } from "./PreviewModal";
 import { NoteModal } from "./NoteModal";
@@ -187,6 +188,19 @@ export function DriveShell(props: Props) {
   const [dragOver, setDragOver] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [inspectorId, setInspectorId] = useState<string | null>(null);
+  const [lgOnly, setLgOnly] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px) and (max-width: 1279.98px)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px) and (max-width: 1279.98px)");
+    const fn = () => setLgOnly(mq.matches);
+    fn();
+    mq.addEventListener("change", fn);
+    return () => mq.removeEventListener("change", fn);
+  }, []);
+  const isFileSection = section === "drive" || section === "trash";
+  const effectiveCollapsed = collapsed || (lgOnly && isFileSection);
   const [moveIds, setMoveIds] = useState<string[] | null>(null);
   const [crumbDrop, setCrumbDrop] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -215,6 +229,7 @@ export function DriveShell(props: Props) {
 
   useEffect(() => {
     setSelected(new Set());
+    setInspectorId(null);
   }, [trail]);
 
   useEffect(() => {
@@ -333,6 +348,10 @@ export function DriveShell(props: Props) {
 
   const previewIndex = preview ? previewPlaylist.findIndex((n) => n.id === preview.id) : -1;
 
+  const inspectorNode =
+    displayed.find((n) => n.id === inspectorId) ??
+    (selected.size === 1 ? displayed.find((n) => selected.has(n.id)) ?? null : null);
+
   const pathById = useMemo(() => {
     const m = new Map<string, Crumb[]>();
     if (!hits) return m;
@@ -346,6 +365,7 @@ export function DriveShell(props: Props) {
     displayed.length > 0 && displayed.every((n) => selected.has(n.id));
 
   function toggleSelect(id: string) {
+    setInspectorId((cur) => (cur === id ? cur : id));
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -387,6 +407,7 @@ export function DriveShell(props: Props) {
   }
 
   function openNode(n: Node) {
+    setInspectorId(n.id);
     if (trashMode) {
       if (n.type === "file") setPreview(n);
       return;
@@ -415,6 +436,10 @@ export function DriveShell(props: Props) {
         if (tag === "INPUT" || tag === "TEXTAREA") return;
         e.preventDefault();
         selectAllFiltered();
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        const el = document.getElementById("drive-search") as HTMLInputElement | null;
+        if (el && !el.disabled) { e.preventDefault(); el.focus(); el.select(); }
       }
       if (e.key === "Escape" && selectedCount) clearSelection();
     }
@@ -493,10 +518,12 @@ export function DriveShell(props: Props) {
   ];
 
   // Shared sidebar markup: desktop honors collapse (lg-scoped), mobile is always expanded.
-  const renderSidebar = (collapsible: boolean) => (
+  const renderSidebar = (collapsible: boolean) => {
+    const effCollapsed = collapsible ? effectiveCollapsed : false;
+    return (
     <>
-      <div className={cn("flex items-center px-1.5 py-1 pr-10", collapsible && collapsed && "lg:justify-center lg:pr-1.5")}>
-        <div className={cn(collapsible && collapsed && "lg:[&_span]:hidden")}>
+      <div className={cn("flex items-center px-1.5 py-1 pr-10", collapsible && effCollapsed && "lg:justify-center lg:pr-1.5")}>
+        <div className={cn(collapsible && effCollapsed && "lg:[&_span]:hidden")}>
           <BrandMark />
         </div>
       </div>
@@ -504,7 +531,7 @@ export function DriveShell(props: Props) {
         <nav key={group.label} className="grid gap-0.5" aria-label={group.label}>
           <p className={cn(
             "px-3 pb-1.5 pt-3 font-mono text-[10px] font-medium uppercase tracking-[0.22em] text-muted-foreground/80",
-            collapsible && collapsed && "lg:hidden",
+            collapsible && effCollapsed && "lg:hidden",
           )}>
             {group.label}
           </p>
@@ -517,14 +544,14 @@ export function DriveShell(props: Props) {
                 aria-label={item.label}
                 className={cn(
                   "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors max-lg:min-h-11",
-                  collapsible && collapsed && "lg:gap-0 lg:justify-center lg:px-0 lg:py-2.5",
+                  collapsible && effCollapsed && "lg:gap-0 lg:justify-center lg:px-0 lg:py-2.5",
                   item.active
                     ? "bg-primary/15 text-foreground shadow-[inset_0_0_0_1px_oklch(0.72_0.135_222/0.35)] [&_svg]:text-primary"
                     : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                 )}
               >
                 <item.icon className="h-4 w-4 shrink-0" />
-                <span className={cn(collapsible && collapsed && "lg:hidden")}>{item.label}</span>
+                <span className={cn(collapsible && effCollapsed && "lg:hidden")}>{item.label}</span>
               </button>
             );
             // Tooltips only exist for the collapsible desktop rail; skip the
@@ -533,17 +560,18 @@ export function DriveShell(props: Props) {
             return (
               <Tooltip key={item.id}>
                 <TooltipTrigger asChild>{btn}</TooltipTrigger>
-                {collapsed && <TooltipContent side="right">{item.label}</TooltipContent>}
+                {effCollapsed && <TooltipContent side="right">{item.label}</TooltipContent>}
               </Tooltip>
             );
           })}
         </nav>
       ))}
       <div className="mt-auto grid gap-2 border-t pt-3">
-        <UserMenu token={token} user={user} onLogout={onLogout} collapsed={collapsible && collapsed} />
+        <UserMenu token={token} user={user} onLogout={onLogout} collapsed={collapsible && effCollapsed} />
       </div>
     </>
-  );
+    );
+  };
   const sidebarBody = renderSidebar(true);
   const sidebarMobileBody = renderSidebar(false);
 
@@ -552,7 +580,13 @@ export function DriveShell(props: Props) {
       <div
         className={cn(
           "grid min-h-full bg-background transition-[grid-template-columns] duration-200",
-          collapsed ? "lg:grid-cols-[72px_minmax(0,1fr)]" : "lg:grid-cols-[260px_minmax(0,1fr)]",
+isFileSection
+            ? effectiveCollapsed
+              ? "lg:grid-cols-[72px_minmax(0,1fr)_300px] xl:grid-cols-[72px_minmax(0,1fr)_340px]"
+              : "lg:grid-cols-[72px_minmax(0,1fr)_300px] xl:grid-cols-[260px_minmax(0,1fr)_340px]"
+            : collapsed
+              ? "lg:grid-cols-[72px_minmax(0,1fr)]"
+              : "lg:grid-cols-[260px_minmax(0,1fr)]",
         )}
       >
         {/* Sidebar (desktop) */}
@@ -560,7 +594,7 @@ export function DriveShell(props: Props) {
           aria-label="Sidebar"
           className={cn(
             "vault-glass hidden min-w-0 flex-col gap-2 border-r border-primary/10 p-3 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:overflow-y-auto lg:overflow-x-hidden",
-            collapsed && "lg:w-[72px]",
+            effectiveCollapsed && isFileSection ? "lg:w-[72px]" : collapsed && "lg:w-[72px]",
           )}
         >
           {sidebarBody}
@@ -604,9 +638,32 @@ export function DriveShell(props: Props) {
             <DashboardPage token={token} />
           ) : (
           <>
+          <div className="relative mb-3 lg:hidden">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              id="drive-search-mobile"
+              placeholder={trashMode ? "Trash isn’t searchable" : "Search the vault…"}
+              value={query}
+              disabled={trashMode}
+              onChange={(e) => setQuery(e.target.value)}
+              className="h-11 rounded-full bg-muted/50 pl-10 pr-10 shadow-none focus-visible:bg-card"
+              aria-label="Search your drive"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => { setQuery(""); setHits(null); }}
+                className="absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
           <header className="mb-3 hidden flex-wrap items-center gap-2.5 lg:flex">
             {sidebarToggle}
-            <div className="relative min-w-0 max-w-[540px] flex-1">
+            <div className="relative min-w-[240px] max-w-[540px] flex-1">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 id="drive-search"
@@ -614,8 +671,13 @@ export function DriveShell(props: Props) {
                 value={query}
                 disabled={trashMode}
                 onChange={(e) => setQuery(e.target.value)}
-                className="h-11 rounded-full bg-muted/50 pl-10 pr-10 shadow-none transition-colors focus-visible:bg-card"
+                className="h-11 rounded-full bg-muted/50 pl-10 pr-16 shadow-none transition-colors focus-visible:bg-card"
               />
+              {!query && (
+                <kbd aria-hidden className="pointer-events-none absolute right-3.5 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-md border bg-background/60 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground 2xl:flex">
+                  ⌘K
+                </kbd>
+              )}
               {query && (
                 <button
                   type="button"
@@ -844,7 +906,13 @@ export function DriveShell(props: Props) {
                       selectionMode={selectionMode}
                       subtitle={searchingMode ? locationLabel(pathById.get(n.id) ?? []) : undefined}
                       dragIds={selected.has(n.id) && selectionMode ? Array.from(selected) : [n.id]}
-                      onOpen={() => openNode(n)}
+                      inspected={inspectorId === n.id}
+                      onOpen={() => {
+                        if (window.matchMedia("(min-width: 1024px)").matches && !selectionMode) setInspectorId(n.id);
+                        else openNode(n);
+                      }}
+                      onOpenNow={() => openNode(n)}
+                      onDoubleOpen={() => { if (!selectionMode) openNode(n); }}
                       onToggleSelect={() => toggleSelect(n.id)}
                       onRename={() => onRename(n.id, n.name)}
                       onMove={() => openMove(selected.has(n.id) && selectionMode ? Array.from(selected) : [n.id])}
@@ -872,9 +940,9 @@ export function DriveShell(props: Props) {
                       />
                     </TableHead>
                     <TableHead>Name</TableHead>
-                    {searchingMode && <TableHead>Location</TableHead>}
-                    <TableHead>Type</TableHead>
-                    <TableHead>Size</TableHead>
+                    {searchingMode && <TableHead className="hidden md:table-cell">Location</TableHead>}
+                    <TableHead className="hidden sm:table-cell">Type</TableHead>
+                    <TableHead className="hidden md:table-cell">Size</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -885,6 +953,8 @@ export function DriveShell(props: Props) {
                     return (
                       <TableRow
                         key={n.id}
+                        onClick={() => setInspectorId(n.id)}
+                        className={inspectorId === n.id ? "bg-accent/60 hover:bg-accent/70" : undefined}
                         data-state={isSelected ? "selected" : undefined}
                         draggable={!trashMode && !searchingMode}
                         onDragStart={(e) => {
@@ -912,7 +982,7 @@ export function DriveShell(props: Props) {
                           />
                         </TableCell>
                         <TableCell>
-                          <button type="button" onClick={() => openNode(n)} className="flex max-w-[380px] items-center gap-2.5 text-left">
+                          <button type="button" onClick={() => openNode(n)} className="flex min-w-0 max-w-[380px] items-center gap-2.5 text-left">
                             <FileThumb
                               token={token}
                               id={n.id}
@@ -927,17 +997,17 @@ export function DriveShell(props: Props) {
                           </button>
                         </TableCell>
                         {searchingMode && (
-                          <TableCell className="max-w-[180px] truncate text-muted-foreground" title={locationLabel(pathById.get(n.id) ?? [])}>
+                          <TableCell className="hidden max-w-[180px] truncate text-muted-foreground md:table-cell" title={locationLabel(pathById.get(n.id) ?? [])}>
                             {locationLabel(pathById.get(n.id) ?? [])}
                           </TableCell>
                         )}
-                        <TableCell>
+                        <TableCell className="hidden sm:table-cell">
                           <span className="inline-flex items-center gap-1.5 text-muted-foreground capitalize">
                             <KindIcon kind={kind} />
                             {n.type === "folder" ? "Folder" : kind}
                           </span>
                         </TableCell>
-                        <TableCell className="text-muted-foreground">{n.type === "folder" ? "—" : formatBytes(n.size)}</TableCell>
+                        <TableCell className="hidden text-muted-foreground md:table-cell">{n.type === "folder" ? "—" : formatBytes(n.size)}</TableCell>
                         <TableCell>
                           <div className="flex justify-end">
                             {trashMode ? (
@@ -1018,6 +1088,33 @@ export function DriveShell(props: Props) {
         </div>
 
         <div aria-hidden className="pointer-events-none fixed inset-x-0 bottom-[68px] z-30 h-12 bg-gradient-to-t from-background to-transparent lg:hidden" />
+        {isFileSection && (
+          <aside
+            aria-label="Inspector"
+            className="sticky top-0 hidden h-dvh min-w-0 overflow-y-auto border-l bg-card/40 p-4 lg:block"
+          >
+            <InspectorPanel
+              token={token}
+              node={inspectorNode}
+              selectedCount={selectedCount}
+              trashMode={trashMode}
+              onOpen={() => { if (inspectorNode) openNode(inspectorNode); }}
+              onDownload={() => { if (inspectorNode) onDownload(inspectorNode.id); }}
+              onShare={() => { if (inspectorNode) onShare(inspectorNode.id, inspectorNode.name); }}
+              onSendTelegram={() => { if (inspectorNode) onSendTelegram(inspectorNode.id, inspectorNode.name); }}
+              onRename={() => { if (inspectorNode) onRename(inspectorNode.id, inspectorNode.name); }}
+              onMove={() => { if (inspectorNode) openMove(selected.has(inspectorNode.id) && selectionMode ? Array.from(selected) : [inspectorNode.id]); }}
+              onDelete={() => { if (inspectorNode) onDelete(inspectorNode.id); }}
+              onPurge={() => { if (inspectorNode) onPurge(inspectorNode.id); }}
+              onMediaStudio={() => { if (inspectorNode) setMediaNode(inspectorNode); }}
+              onEditVideo={() => { if (inspectorNode) setEditVideoNode(inspectorNode); }}
+              onMoveSelected={() => openMove(Array.from(selected))}
+              onDeleteSelected={() => onDeleteMany(Array.from(selected))}
+              onClear={() => { setInspectorId(null); clearSelection(); }}
+            />
+          </aside>
+        )}
+
         {/* Mobile dock */}
         <nav
           aria-label="Quick actions"

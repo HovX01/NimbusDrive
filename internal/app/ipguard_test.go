@@ -14,10 +14,29 @@ import (
 )
 
 type fakeIPGuardRepo struct {
-	mu      sync.Mutex
-	entries map[string]domain.IPGuardEntry // by id
-	byAddr  map[string]string              // address -> id
-	seq     int
+	mu          sync.Mutex
+	entries     map[string]domain.IPGuardEntry // by id
+	byAddr      map[string]string              // address -> id
+	seq         int
+	settings    domain.IPGuardSettings
+	hasSettings bool
+}
+
+func (f *fakeIPGuardRepo) GetIPGuardSettings(context.Context) (domain.IPGuardSettings, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.hasSettings {
+		return domain.IPGuardSettings{}, domain.ErrNotFound
+	}
+	return f.settings, nil
+}
+
+func (f *fakeIPGuardRepo) SaveIPGuardSettings(_ context.Context, s domain.IPGuardSettings) (domain.IPGuardSettings, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settings = s
+	f.hasSettings = true
+	return s, nil
 }
 
 func newFakeIPGuardRepo() *fakeIPGuardRepo {
@@ -305,6 +324,88 @@ func TestIPGuardManagementValidation(t *testing.T) {
 	}
 	if entry.Address != "203.0.113.77" || entry.Decision != domain.IPGuardAllow {
 		t.Fatalf("allow-current entry = %+v", entry)
+	}
+}
+
+func TestIPGuardUISettingsOverrideEnvAndReset(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeIPGuardRepo()
+	guard := NewIPGuard(repo, IPGuardMonitor, nil, nil, nil, "test", []string{"127.0.0.1"})
+	guard.async = false
+	svc := &Services{IPGuard: guard}
+
+	mode := "enforce"
+	proxies := []string{"10.0.0.0/8", "10.0.0.0/8", "192.168.9.9/24"}
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{Mode: &mode, TrustedProxies: &proxies}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := svc.IPGuardStatus(ctx, "203.0.113.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Mode != IPGuardEnforce || status.ModeSource != "ui" {
+		t.Fatalf("status mode = %q source=%q", status.Mode, status.ModeSource)
+	}
+	if status.TrustedProxiesSource != "ui" || len(status.TrustedProxies) != 2 {
+		t.Fatalf("status trusted = %v source=%q (want deduped UI list)", status.TrustedProxies, status.TrustedProxiesSource)
+	}
+	// Effective immediately: new pending IP is blocked in enforce mode.
+	check, _ := guard.Evaluate(ctx, "203.0.113.55", "GET /api/v1/files", "agent")
+	if check.Allowed || !check.Pending {
+		t.Fatalf("enforce via ui should block pending, got %+v", check)
+	}
+	// Trusted proxies from UI: 10.x proxy honored, 172.x (default) no longer.
+	r1 := httptest.NewRequest("GET", "/api/v1/files", nil)
+	r1.RemoteAddr = "10.1.2.3:9000"
+	r1.Header.Set("X-Forwarded-For", "203.0.113.1")
+	if got := ResolveClientIP(r1, guard.CurrentTrustedProxies()); got != "203.0.113.1" {
+		t.Fatalf("ui-trusted proxy xff = %q", got)
+	}
+	r2 := httptest.NewRequest("GET", "/api/v1/files", nil)
+	r2.RemoteAddr = "172.18.0.5:9000"
+	r2.Header.Set("X-Forwarded-For", "203.0.113.1")
+	if got := ResolveClientIP(r2, guard.CurrentTrustedProxies()); got != "172.18.0.5" {
+		t.Fatalf("removed proxy should no longer be trusted, got %q", got)
+	}
+
+	// Validation failures leave settings untouched.
+	badMode := "yolo"
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{Mode: &badMode}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("bad mode err = %v", err)
+	}
+	badProxies := []string{"999.1.1.1"}
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{TrustedProxies: &badProxies}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("bad proxy err = %v", err)
+	}
+	if guard.CurrentMode() != IPGuardEnforce {
+		t.Fatal("failed update must not change mode")
+	}
+
+	// Explicit empty trusted list = trust nobody (non-nil).
+	empty := []string{}
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{TrustedProxies: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	if got := guard.CurrentTrustedProxies(); got == nil || len(got) != 0 {
+		t.Fatalf("explicit empty trusted list = %v (want non-nil empty)", got)
+	}
+	r3 := httptest.NewRequest("GET", "/api/v1/files", nil)
+	r3.RemoteAddr = "127.0.0.1:9000"
+	r3.Header.Set("X-Forwarded-For", "203.0.113.1")
+	if got := ResolveClientIP(r3, guard.CurrentTrustedProxies()); got != "127.0.0.1" {
+		t.Fatalf("trust-nobody should ignore xff, got %q", got)
+	}
+
+	// Reset returns to env defaults (monitor + 127.0.0.1).
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{Reset: true}); err != nil {
+		t.Fatal(err)
+	}
+	status, _ = svc.IPGuardStatus(ctx, "203.0.113.1")
+	if status.Mode != IPGuardMonitor || status.ModeSource != "environment" {
+		t.Fatalf("after reset mode = %q source=%q", status.Mode, status.ModeSource)
+	}
+	if len(status.EnvTrustedProxies) != 1 || status.TrustedProxiesSource != "environment" {
+		t.Fatalf("after reset trusted = %v source=%q env=%v", status.TrustedProxies, status.TrustedProxiesSource, status.EnvTrustedProxies)
 	}
 }
 

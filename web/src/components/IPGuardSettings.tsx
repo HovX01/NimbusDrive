@@ -5,6 +5,7 @@ import {
   createIPGuardEntry,
   deleteIPGuardEntry,
   fetchIPGuardSettings,
+  saveIPGuardSettings,
   setIPGuardDecision,
   testIPGuardAlert,
   type IPGuardEntry,
@@ -17,6 +18,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Skeleton } from "./ui/skeleton";
+import { Textarea } from "./ui/textarea";
 
 function fmtDateTime(value?: string) {
   if (!value) return "—";
@@ -38,10 +40,14 @@ export function IPGuardSettings({ token }: { token: string }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [manualAddress, setManualAddress] = useState("");
   const [manualLabel, setManualLabel] = useState("");
+  const [selectedMode, setSelectedMode] = useState<IPGuardStatus["mode"]>("monitor");
+  const [trustedText, setTrustedText] = useState("");
 
   async function refresh() {
     const s = await fetchIPGuardSettings(token);
     setStatus(s);
+    setSelectedMode(s.mode);
+    setTrustedText(s.trusted_proxies.join(", "));
   }
 
   useEffect(() => {
@@ -79,6 +85,28 @@ export function IPGuardSettings({ token }: { token: string }) {
     }, `${entry.address} removed.`);
   }
 
+  const settingsDirty =
+    !!status && (selectedMode !== status.mode || trustedText !== status.trusted_proxies.join(", "));
+
+  async function onSaveSettings() {
+    if (!status) return;
+    if (selectedMode === "enforce" && status.mode !== "enforce") {
+      const own = status.current_ip && status.current_ip !== "127.0.0.1" && status.current_ip !== "::1" ? ` Your current IP (${status.current_ip}) is not whitelisted yet — allow it first, or you will be blocked.` : "";
+      if (!window.confirm(`Turn on Enforce mode? Only allowed IPs can use the API after this.${own}`)) return;
+    }
+    const proxies = trustedText.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+    await run("ui-settings", async () => {
+      await saveIPGuardSettings(token, { mode: selectedMode, trusted_proxies: proxies });
+    }, "IP guard settings saved — applied immediately, no restart needed.");
+  }
+
+  async function onResetSettings() {
+    if (!window.confirm("Clear the UI-saved IP guard settings and go back to the environment values?")) return;
+    await run("ui-reset", async () => {
+      await saveIPGuardSettings(token, { reset: true });
+    }, "Reset to environment values.");
+  }
+
   async function onAddManual(decision: "allow" | "block") {
     await run("manual", async () => {
       await createIPGuardEntry(token, manualAddress.trim(), decision, manualLabel.trim());
@@ -95,7 +123,7 @@ export function IPGuardSettings({ token }: { token: string }) {
     status?.mode === "enforce"
       ? "Enforce: only allowed IPs can use the API. New IPs are still reported to Telegram."
       : status?.mode === "off"
-        ? "Off: IP checking is disabled (NIMBUS_IP_GUARD_MODE=off)."
+        ? "Off: IP checking is disabled. Turn it back on here anytime — settings save to the server, no restart or .env edit needed."
         : "Monitor: new IPs are sent to your Telegram and kept working until you block them. Normal traffic is never interrupted.";
 
   return (
@@ -146,11 +174,76 @@ export function IPGuardSettings({ token }: { token: string }) {
                 Always blocked (env <code>NIMBUS_IP_BLOCKLIST</code>): <code className="font-mono">{status.env_block.join(", ")}</code>
               </span>
             )}
-            {status.trusted_proxies && status.trusted_proxies.length > 0 && (
-              <span>
-                Trusted proxies (<code>NIMBUS_TRUSTED_PROXIES</code>): <code className="font-mono">{status.trusted_proxies.join(", ")}</code>
+          </div>
+        )}
+
+        {status && (
+          <div className="grid gap-3 rounded-xl border p-3.5">
+            <div className="grid gap-2">
+              <span className="flex flex-wrap items-center gap-2">
+                <Label>Mode</Label>
+                <Badge variant="secondary">
+                  {status.mode_source === "ui" ? "saved from this UI" : `environment (${status.env_mode})`}
+                </Badge>
               </span>
-            )}
+              <div className="flex flex-wrap gap-2">
+                {(["monitor", "enforce", "off"] as const).map((m) => (
+                  <Button
+                    key={m}
+                    size="sm"
+                    variant={selectedMode === m ? "default" : "outline"}
+                    disabled={busyId != null}
+                    onClick={() => setSelectedMode(m)}
+                  >
+                    {selectedMode === m && <Check className="mr-1 h-4 w-4" />}
+                    {m === "monitor" ? "Monitor (alert only)" : m === "enforce" ? "Enforce (whitelist only)" : "Off"}
+                  </Button>
+                ))}
+              </div>
+              {selectedMode === "enforce" && status.mode !== "enforce" && (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    Enforce blocks every IP that is not allowed — including your current IP ({status.current_ip ?? "unknown"}) unless you allow it first below.
+                  </AlertDescription>
+                </Alert>
+              )}
+            </div>
+            <div className="grid gap-1.5">
+              <span className="flex flex-wrap items-center gap-2">
+                <Label htmlFor="ip-trusted-proxies">Trusted proxies</Label>
+                <Badge variant="secondary">
+                  {status.trusted_proxies_source === "ui"
+                    ? "saved from this UI"
+                    : status.trusted_proxies_source === "environment"
+                      ? "environment"
+                      : "defaults (loopback + private)"}
+                </Badge>
+              </span>
+              <Textarea
+                id="ip-trusted-proxies"
+                rows={2}
+                value={trustedText}
+                onChange={(e) => setTrustedText(e.target.value)}
+                placeholder="127.0.0.1, ::1, 172.16.0.0/12"
+                className="font-mono text-xs"
+                disabled={busyId != null}
+              />
+              <p className="text-xs text-muted-foreground">
+                Only these peers may supply <code>X-Forwarded-For</code> / <code>X-Real-IP</code> (comma-separated IPs/CIDRs).
+                Clear the field to trust nobody. Leave it as shown to keep the current list.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" disabled={busyId != null || !settingsDirty} onClick={() => void onSaveSettings()}>
+                {busyId === "ui-settings" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                Save settings
+              </Button>
+              {(status.mode_source === "ui" || status.trusted_proxies_source === "ui") && (
+                <Button size="sm" variant="ghost" disabled={busyId != null} onClick={() => void onResetSettings()}>
+                  Reset to environment
+                </Button>
+              )}
+            </div>
           </div>
         )}
 

@@ -1301,12 +1301,16 @@ export type IPGuardEntry = {
 
 export type IPGuardStatus = {
   mode: "off" | "monitor" | "enforce";
+  mode_source: "ui" | "environment";
+  env_mode: "off" | "monitor" | "enforce";
   alert_configured: boolean;
   alert_channel?: string;
   current_ip?: string;
   env_allow: string[];
   env_block: string[];
-  trusted_proxies?: string[];
+  trusted_proxies: string[];
+  trusted_proxies_source: "ui" | "environment" | "defaults";
+  env_trusted_proxies: string[];
   pending_count: number;
   entries: IPGuardEntry[];
 };
@@ -1314,6 +1318,21 @@ export type IPGuardStatus = {
 export async function fetchIPGuardSettings(token: string) {
   return parse<IPGuardStatus>(
     await fetch(`${API}/api/v1/settings/ip-guard`, { headers: authHeaders(token) }),
+  );
+}
+
+/** Save UI overrides for mode/trusted proxies (applied immediately, persisted).
+ *  Omit a field to leave it unchanged; mode:"" or reset:true clears back to env. */
+export async function saveIPGuardSettings(
+  token: string,
+  body: { mode?: string; trusted_proxies?: string[]; reset?: boolean },
+) {
+  return parse<IPGuardStatus>(
+    await fetch(`${API}/api/v1/settings/ip-guard/settings`, {
+      method: "PUT",
+      headers: { ...authHeaders(token), "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   );
 }
 

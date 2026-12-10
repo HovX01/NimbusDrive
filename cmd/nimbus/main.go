@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -109,9 +110,17 @@ func main() {
 	// gets the alert in Saved Messages (zero extra setup).
 	ipNotify, ipNotifyChannel := ipGuardNotifier(cfg, tg)
 	svc.IPGuard = app.NewIPGuard(store, app.IPGuardMode(cfg.IPGuardMode), cfg.IPAllowlist, cfg.IPBlocklist, ipNotify, ipNotifyChannel, cfg.TrustedProxies)
-	switch svc.IPGuard.Mode {
+	// UI-saved settings (Settings → Security) override the env defaults and
+	// survive restarts; env values remain the fallback/reset target.
+	if persisted, err := store.GetIPGuardSettings(ctx); err == nil {
+		svc.IPGuard.ApplyPersistedSettings(persisted)
+		log.Printf("ip guard: applied settings saved from the ui (mode=%q trusted_set=%v)", persisted.Mode, persisted.TrustedSet)
+	} else if !errors.Is(err, domain.ErrNotFound) {
+		log.Printf("ip guard: loading ui settings failed: %v (using environment defaults)", err)
+	}
+	switch svc.IPGuard.CurrentMode() {
 	case app.IPGuardOff:
-		log.Println("ip guard disabled (NIMBUS_IP_GUARD_MODE=off)")
+		log.Println("ip guard disabled (changeable anytime in Settings > Security)")
 	case app.IPGuardEnforce:
 		log.Printf("ip guard ENFORCE: only whitelisted ips may use the api; new ips are reported via %s", ipNotifyChannel)
 	default:
@@ -120,10 +129,10 @@ func main() {
 	if len(cfg.IPAllowlist) > 0 || len(cfg.IPBlocklist) > 0 {
 		log.Printf("ip guard env lists: allow=%v block=%v", cfg.IPAllowlist, cfg.IPBlocklist)
 	}
-	if len(cfg.TrustedProxies) > 0 {
-		log.Printf("trusted proxies (forwarding headers honored only from these): %v", cfg.TrustedProxies)
+	if trusted := svc.IPGuard.CurrentTrustedProxies(); trusted != nil {
+		log.Printf("trusted proxies (forwarding headers honored only from these): %v", trusted)
 	} else {
-		log.Println("trusted proxies: defaults (loopback + private ranges); set NIMBUS_TRUSTED_PROXIES to override")
+		log.Println("trusted proxies: defaults (loopback + private ranges); change in Settings > Security or set NIMBUS_TRUSTED_PROXIES")
 	}
 	if cfg.DBBackupEnabled {
 		svc.DBBackup = dbbackup.NewService(cfg.DataDir, store, blobs, cfg.DBBackupPrefix, cfg.DBBackupKeep)

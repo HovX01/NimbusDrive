@@ -54,7 +54,7 @@ func New(svc *app.Services, cfg Config, dataDir string) *Server {
 func (s *Server) clientIP(r *http.Request) string {
 	var trusted []netip.Prefix
 	if s.svc != nil && s.svc.IPGuard != nil {
-		trusted = s.svc.IPGuard.TrustedProxies
+		trusted = s.svc.IPGuard.CurrentTrustedProxies()
 	}
 	return app.ResolveClientIP(r, trusted)
 }

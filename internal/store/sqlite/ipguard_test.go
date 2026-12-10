@@ -92,3 +92,43 @@ func TestIPGuardStoreLifecycle(t *testing.T) {
 		t.Fatalf("expected 1 entry left, got %+v", list)
 	}
 }
+
+func TestIPGuardSettingsStoreRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "ipguard-settings.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.GetIPGuardSettings(ctx); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unset settings should be not-found, got %v", err)
+	}
+	saved, err := st.SaveIPGuardSettings(ctx, domain.IPGuardSettings{
+		Mode: "enforce", TrustedProxies: []string{"10.0.0.0/8", "127.0.0.1"}, TrustedSet: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.UpdatedAt.IsZero() {
+		t.Fatal("saved settings missing updated_at")
+	}
+	got, err := st.GetIPGuardSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != "enforce" || !got.TrustedSet || len(got.TrustedProxies) != 2 || got.TrustedProxies[0] != "10.0.0.0/8" {
+		t.Fatalf("settings round-trip = %+v", got)
+	}
+	// Explicit empty list (trust nobody) round-trips distinctly from unset.
+	if _, err := st.SaveIPGuardSettings(ctx, domain.IPGuardSettings{Mode: "", TrustedProxies: []string{}, TrustedSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.GetIPGuardSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != "" || !got.TrustedSet || len(got.TrustedProxies) != 0 {
+		t.Fatalf("empty-list settings = %+v", got)
+	}
+}

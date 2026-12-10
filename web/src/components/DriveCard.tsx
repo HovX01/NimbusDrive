@@ -35,7 +35,10 @@ type Props = {
   selected: boolean;
   selectionMode: boolean;
   subtitle?: string;
+  inspected?: boolean;
   onOpen: () => void;
+  onOpenNow?: () => void;
+  onDoubleOpen?: () => void;
   onToggleSelect: () => void;
   onRename: () => void;
   onMove: () => void;
@@ -59,6 +62,9 @@ export function DriveCard({
   selected,
   selectionMode,
   subtitle,
+  inspected = false,
+  onOpenNow,
+  onDoubleOpen,
   onOpen,
   onToggleSelect,
   onRename,
@@ -106,6 +112,7 @@ export function DriveCard({
       className={cn(
         "group relative flex flex-col overflow-hidden rounded-xl border bg-card transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-[0_14px_36px_-14px_oklch(0.72_0.135_222/0.45)]",
         selected ? "border-primary vault-glow" : "border-border/80",
+        inspected && !selected && "border-primary/60 bg-accent/40",
         dropOver && "border-primary bg-accent/40 ring-2 ring-primary/40",
       )}
     >
@@ -126,6 +133,7 @@ export function DriveCard({
         <button
           type="button"
           onClick={onOpen}
+          onDoubleClick={onDoubleOpen}
           title={node.name}
           className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-muted/60"
         >
@@ -147,7 +155,7 @@ export function DriveCard({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-52">
             {!trashMode && (
-              <DropdownMenuItem onSelect={onOpen}>
+              <DropdownMenuItem onSelect={onOpenNow ?? onOpen}>
                 <ExternalLink /> Open
               </DropdownMenuItem>
             )}
@@ -208,6 +216,7 @@ export function DriveCard({
 
       <button
         type="button"
+        onDoubleClick={() => onDoubleOpen?.()}
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || selectionMode) {
             onToggleSelect();

@@ -24,8 +24,12 @@ import (
 // chain is walked right-to-left. See app.ResolveClientIP.
 
 func (s *Server) trustedProxies() []netip.Prefix {
-	if s.svc != nil && s.svc.IPGuard != nil && len(s.svc.IPGuard.TrustedProxies) > 0 {
-		return s.svc.IPGuard.TrustedProxies
+	if s.svc != nil && s.svc.IPGuard != nil {
+		// Non-nil wins (including an explicitly empty UI list = trust
+		// nobody); nil means unset and falls through to env/defaults.
+		if trusted := s.svc.IPGuard.CurrentTrustedProxies(); trusted != nil {
+			return trusted
+		}
 	}
 	if len(s.trustedProxyList) > 0 {
 		return s.trustedProxyList
@@ -102,7 +106,7 @@ func (s *Server) ipGuardMiddleware(next http.Handler) http.Handler {
 			log.Printf("ip guard: evaluate %s failed: %v", ip, err)
 		}
 		if check.Entry != nil && check.Pending && check.Entry.Decision == domain.IPGuardPending {
-			log.Printf("ip guard: %s from %s path=%s mode=%s", check.Reason, ip, path, guard.Mode)
+			log.Printf("ip guard: %s from %s path=%s mode=%s", check.Reason, ip, path, guard.CurrentMode())
 		}
 		if !check.Allowed {
 			code := "ip_blocked"
@@ -124,6 +128,33 @@ func (s *Server) ipGuardMiddleware(next http.Handler) http.Handler {
 // --- Settings → Security handlers (session required) ---
 
 func (s *Server) getIPGuardSettings(w http.ResponseWriter, r *http.Request) {
+	status, err := s.svc.IPGuardStatus(r.Context(), clientIP(r))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+// updateIPGuardSettings saves UI overrides (mode / trusted proxies) and
+// applies them immediately. Body: {"mode": "monitor"|"enforce"|"off"|"",
+// "trusted_proxies": ["10.0.0.0/8"], "reset": false}. mode:"" or
+// reset:true clears UI overrides back to the environment values.
+func (s *Server) updateIPGuardSettings(w http.ResponseWriter, r *http.Request) {
+	var body app.IPGuardSettingsUpdate
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, domain.ErrValidation)
+		return
+	}
+	if !body.Reset && body.Mode == nil && body.TrustedProxies == nil {
+		writeErr(w, fmt.Errorf("%w: nothing to save", domain.ErrValidation))
+		return
+	}
+	if _, err := s.svc.UpdateIPGuardSettings(r.Context(), body); err != nil {
+		writeErr(w, err)
+		return
+	}
 	status, err := s.svc.IPGuardStatus(r.Context(), clientIP(r))
 	if err != nil {
 		writeErr(w, err)

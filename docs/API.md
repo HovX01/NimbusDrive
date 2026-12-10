@@ -526,6 +526,7 @@ A pre-import safety copy of the live database is written to `/data/import-backup
 | POST | `/api/v1/auth/logout` | Logout (JWT) |
 | GET | `/api/v1/settings/storage` | API key + base URL (JWT) |
 | GET | `/api/v1/settings/ip-guard` | IP guard status + entries (JWT) |
+| PUT | `/api/v1/settings/ip-guard/settings` | Save UI mode/trusted-proxies overrides, applied immediately (JWT) |
 | POST | `/api/v1/settings/ip-guard` | Add IP/CIDR as allow/block (JWT) |
 | POST | `/api/v1/settings/ip-guard/allow-current` | Whitelist the caller's IP (JWT) |
 | POST | `/api/v1/settings/ip-guard/test-alert` | Send a test Telegram alert (JWT) |

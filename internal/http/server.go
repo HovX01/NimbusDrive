@@ -64,7 +64,7 @@ func (s *Server) Router() http.Handler {
 	r.Use(middleware.Timeout(2 * time.Hour))
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   s.corsOrigins,
-		AllowedMethods:   []string{"GET", "POST", "PATCH", "DELETE", "OPTIONS"},
+		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Range", "X-Nimbus-Access", "X-Nimbus-Key"},
 		ExposedHeaders:   []string{"Accept-Ranges", "Content-Range", "Content-Length"},
 		AllowCredentials: true,
@@ -191,6 +191,7 @@ func (s *Server) Router() http.Handler {
 				r.Post("/auth/logout", s.logout)
 				r.Get("/auth/security", s.securityStatus)
 				r.Get("/settings/ip-guard", s.getIPGuardSettings)
+				r.Put("/settings/ip-guard/settings", s.updateIPGuardSettings)
 				r.Post("/settings/ip-guard", s.createIPGuardEntry)
 				r.Post("/settings/ip-guard/allow-current", s.allowCurrentIPGuard)
 				r.Post("/settings/ip-guard/test-alert", s.testIPGuardAlert)

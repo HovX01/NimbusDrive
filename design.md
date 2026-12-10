@@ -48,3 +48,15 @@ skeletons over spinners; errors say what happened and what to do next; empty
 states teach with a real action; semantic HTML and keyboard access first;
 responsive behaviour is structural (sidebar collapse, dock, table density);
 frontend never validates trust — the server authorises.
+
+## Layout — 3-Pane Pro (Dec 2026, user-pinned)
+
+Replaces the previous single-canvas sidebar+table layout. Three panes from `lg` (≥1024px):
+
+1. **Nav pane** (260px, collapsible to 72px rail): brand, FILES/STORAGE groups, user footer. Vault-glass.
+2. **Work pane** (flexible): pane toolbar (⌘K-focused search with kbd hint, Grid/List toggle, New folder / Note / Fetch / cyan Upload), breadcrumb, Manrope folder title with mono count, dense file table or grid. Row click inspects; name/thumb click opens (unchanged flow); drag-and-drop upload/move unchanged.
+3. **Inspector pane** (300px at `lg`, 340px at `xl`, sticky, `border-l`): last clicked / single-selected item — large preview surface, name, kind badge, type/size/status metadata, full action stack (Open, Download, Share, Send to Telegram, Media Studio, Edit, Rename, Move, Delete). Multi-selection shows bulk Move/Delete. Empty state teaches the pane. At `lg` (1024–1279px) the nav pane is forced to its 72px rail so all three panes fit. Below `lg` the pane is hidden and the preview modal carries the job. Clicking a row/card inspects (highlighted in pane 2); opening is explicit via double-click, the inspector's Open button, or the item menu.
+
+Dashboard is a **bento grid** (`lg:grid-cols-12`): Stored hero (span 5, 40px numeral) + Files (3) + In trash (4); activity chart (7) + by-type (5); by-channel (7, with channel-count badge) + trash retention (5). Mobile stacks hero-first.
+
+Settings, S3 Buckets, and Trash render inside panes 1–2 with the shared `PageHeader`; Trash also gets the inspector (Delete forever).
