@@ -169,6 +169,24 @@ func (f *fakeIPGuardRepo) UpdateIPGuardGeo(_ context.Context, id string, geo dom
 	return nil
 }
 
+func (f *fakeIPGuardRepo) UpdateIPGuardOutcome(_ context.Context, address string, status int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id, ok := f.byAddr[address]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	e := f.entries[id]
+	if status < 400 {
+		e.SuccessCount++
+	} else {
+		e.FailedCount++
+	}
+	e.LastStatus = status
+	f.entries[id] = e
+	return nil
+}
+
 func (f *fakeIPGuardRepo) MarkIPGuardNotified(_ context.Context, id string, at time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -483,6 +501,99 @@ func TestIPGuardGeoLookupStoredBackfilledAndAlerted(t *testing.T) {
 	}
 	if !status.GeoReady || status.CurrentGeo == nil || status.CurrentGeo.City != "Mountain View" {
 		t.Fatalf("status geo = %+v ready=%v", status.CurrentGeo, status.GeoReady)
+	}
+}
+
+func TestIPGuardOutcomeThrottleAndBackfillAll(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeIPGuardRepo()
+	g := testGuard(IPGuardMonitor, repo, nil, nil, (&alertRecorder{}).notify)
+	// Seed two entries without geo (pre-database sightings).
+	for _, ip := range []string{"203.0.113.7", "198.51.100.9"} {
+		if _, _, err := repo.RecordIPSeen(ctx, domain.IPGuardEntry{Address: ip, Decision: domain.IPGuardPending, LastSeenAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.GeoLookup = func(_ context.Context, ip string) (domain.IPGeoInfo, bool) {
+		return domain.IPGeoInfo{CountryCode: "US", CountryName: "United States", City: "Mountain View", ASN: "AS15169", ASNOrg: "Google LLC"}, true
+	}
+	svc := &Services{IPGuard: g}
+	updated, err := svc.BackfillIPGuardGeo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated != 2 {
+		t.Fatalf("backfilled %d entries, want 2", updated)
+	}
+	// Idempotent: second pass finds nothing missing.
+	if again, _ := svc.BackfillIPGuardGeo(ctx); again != 0 {
+		t.Fatalf("second backfill updated %d, want 0", again)
+	}
+	// Outcome: first 200 records, identical repeat within throttle is sampled,
+	// a status change always records.
+	g.RecordOutcome(ctx, "203.0.113.7", 200)
+	g.RecordOutcome(ctx, "203.0.113.7", 200)
+	g.RecordOutcome(ctx, "203.0.113.7", 401)
+	g.RecordOutcome(ctx, "203.0.113.7", 403)
+	// Unknown/CIDR-covered addresses are silent no-ops (no panic, no error path).
+	g.RecordOutcome(ctx, "192.0.2.123", 200)
+	entry, err := repo.GetIPGuardByAddress(ctx, "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.SuccessCount != 1 || entry.FailedCount != 2 || entry.LastStatus != 403 {
+		t.Fatalf("outcome = ok:%d failed:%d last:%d, want 1/2/403", entry.SuccessCount, entry.FailedCount, entry.LastStatus)
+	}
+	if entry.City != "Mountain View" {
+		t.Fatalf("geo lost after outcome updates: %+v", entry)
+	}
+}
+
+func TestIPGuardFailureBurstAlertAndSuccessfulOnlyList(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeIPGuardRepo()
+	alerts := &alertRecorder{}
+	g := testGuard(IPGuardMonitor, repo, nil, nil, alerts.notify)
+	svc := &Services{IPGuard: g}
+	// Failed-only sighting + a legacy entry with no recorded outcome.
+	if _, _, err := repo.RecordIPSeen(ctx, domain.IPGuardEntry{Address: "198.51.100.77", Decision: domain.IPGuardPending, LastSeenAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.RecordIPSeen(ctx, domain.IPGuardEntry{Address: "203.0.113.200", Decision: domain.IPGuardPending, LastSeenAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		g.RecordOutcome(ctx, "198.51.100.77", 401)
+	}
+	if len(alerts.texts) != 1 {
+		t.Fatalf("failure burst alerts = %d, want 1: %v", len(alerts.texts), alerts.texts)
+	}
+	if !strings.Contains(alerts.texts[0], "198.51.100.77") || !strings.Contains(alerts.texts[0], "401") {
+		t.Fatalf("failure alert content: %q", alerts.texts[0])
+	}
+	// More failures within the hour: no repeat alert.
+	for i := 0; i < 5; i++ {
+		g.RecordOutcome(ctx, "198.51.100.77", 401)
+	}
+	if len(alerts.texts) != 1 {
+		t.Fatalf("repeat failure alerts = %d, want still 1", len(alerts.texts))
+	}
+	// List is successful-only: failed-only entry hidden, legacy entry shown.
+	status, err := svc.IPGuardStatus(ctx, "203.0.113.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Entries) != 1 || status.Entries[0].Address != "203.0.113.200" {
+		t.Fatalf("visible entries = %+v, want only legacy 203.0.113.200", status.Entries)
+	}
+	// One success makes the failed-only IP appear in the list.
+	g.RecordOutcome(ctx, "198.51.100.77", 200)
+	status, err = svc.IPGuardStatus(ctx, "203.0.113.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Entries) != 2 {
+		t.Fatalf("visible entries after success = %+v, want 2", status.Entries)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/vrc/nimbus/internal/app"
 	"github.com/vrc/nimbus/internal/domain"
 )
@@ -118,10 +119,15 @@ func (s *Server) ipGuardMiddleware(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"error": map[string]string{"code": code, "message": msg},
 			})
+			guard.RecordOutcome(r.Context(), ip, http.StatusForbidden)
 			return
 		}
 		ctx := context.WithValue(r.Context(), ipGuardContextKey{}, ip)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		// Capture the outcome (success vs failed) for the list; entries are
+		// created on any call, successful or not (see IPGuard.Evaluate).
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		next.ServeHTTP(ww, r.WithContext(ctx))
+		guard.RecordOutcome(r.Context(), ip, ww.Status())
 	})
 }
 

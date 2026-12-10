@@ -69,9 +69,31 @@ type IPGuard struct {
 	cache          map[string]ipGuardCacheEntry
 	alertTimes     []time.Time
 	alertAttempts  map[string]time.Time
+	outcomes       map[string]ipOutcomeState
+	failures       map[string]*ipFailureState
 	async          bool
 	now            func() time.Time
 	wg             sync.WaitGroup
+}
+
+type ipOutcomeState struct {
+	status int
+	at     time.Time
+}
+
+const ipOutcomeThrottle = 30 * time.Second
+
+// Repeated-failure alerting: at/after this many failed responses from one
+// IP within the window, Telegram gets one alert (then at most hourly).
+const (
+	ipGuardFailureThreshold = 10
+	ipGuardFailureWindow    = time.Hour
+)
+
+type ipFailureState struct {
+	count     int
+	window    time.Time
+	lastAlert time.Time
 }
 
 type ipGuardCacheEntry struct {
@@ -572,6 +594,178 @@ func (g *IPGuard) Invalidate() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.cache = map[string]ipGuardCacheEntry{}
+	g.outcomes = map[string]ipOutcomeState{}
+}
+
+// RecordOutcome records a completed response status for an exact-IP entry
+// (success <400 / failed >=400). Writes are throttled per IP: repeated
+// identical statuses within ipOutcomeThrottle are sampled, a status change
+// always writes. Missing entries (CIDR-covered, static, loopback) are a
+// silent no-op. Independently of the DB sampling, every failed response is
+// counted in memory; at ipGuardFailureThreshold failures within an hour a
+// Telegram alert fires (see noteFailure), even though failed-only IPs do
+// not appear in the successful-only list.
+func (g *IPGuard) RecordOutcome(ctx context.Context, ip string, status int) {
+	if g == nil || g.Repo == nil || status == 0 {
+		return
+	}
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := g.now()
+	if status >= 400 {
+		if count, alert := g.noteFailure(ip, now); alert {
+			g.sendFailureAlert(ctx, ip, count, status)
+		}
+	}
+	g.mu.Lock()
+	if g.outcomes == nil {
+		g.outcomes = map[string]ipOutcomeState{}
+	}
+	if prev, ok := g.outcomes[ip]; ok && prev.status == status && now.Sub(prev.at) < ipOutcomeThrottle {
+		g.mu.Unlock()
+		return
+	}
+	g.outcomes[ip] = ipOutcomeState{status: status, at: now}
+	g.mu.Unlock()
+	if err := g.Repo.UpdateIPGuardOutcome(ctx, ip, status); err != nil && !errors.Is(err, domain.ErrNotFound) {
+		log.Printf("ip guard: recording outcome for %s failed: %v", ip, err)
+	}
+}
+
+// noteFailure counts one failed response (unsampled) and reports whether a
+// Telegram alert should fire now, reserving a slot from the shared hourly
+// alert budget. Alerts repeat at most once per ipGuardFailureWindow.
+func (g *IPGuard) noteFailure(ip string, now time.Time) (int, bool) {
+	if g.Notify == nil {
+		return 0, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failures == nil {
+		g.failures = map[string]*ipFailureState{}
+	}
+	st := g.failures[ip]
+	if st == nil || now.Sub(st.window) >= ipGuardFailureWindow {
+		st = &ipFailureState{window: now}
+		g.failures[ip] = st
+	}
+	st.count++
+	if st.count < ipGuardFailureThreshold {
+		return st.count, false
+	}
+	if !st.lastAlert.IsZero() && now.Sub(st.lastAlert) < ipGuardFailureWindow {
+		return st.count, false
+	}
+	if !g.reserveAlertLocked(now) {
+		return st.count, false
+	}
+	st.lastAlert = now
+	return st.count, true
+}
+
+// reserveAlertLocked consumes one slot of the shared rolling-hour Telegram
+// alert budget. Caller must hold g.mu.
+func (g *IPGuard) reserveAlertLocked(now time.Time) bool {
+	cutoff := now.Add(-time.Hour)
+	kept := g.alertTimes[:0]
+	for _, t := range g.alertTimes {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	g.alertTimes = kept
+	if len(g.alertTimes) >= ipGuardAlertLimit {
+		return false
+	}
+	g.alertTimes = append(g.alertTimes, now)
+	return true
+}
+
+func (g *IPGuard) sendFailureAlert(ctx context.Context, ip string, count, status int) {
+	var geo domain.IPGeoInfo
+	if addr, err := netip.ParseAddr(ip); err == nil {
+		geo, _ = g.lookupGeo(ctx, addr.Unmap())
+	}
+	text := FormatIPGuardFailureAlert(ip, count, status, geo)
+	send := func() {
+		sendCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := g.Notify(sendCtx, text); err != nil {
+			log.Printf("ip guard: repeated-failure alert for %s failed: %v", ip, err)
+			return
+		}
+		log.Printf("ip guard: repeated-failure alert sent for %s (%d failures, last status %d)", ip, count, status)
+	}
+	if g.async {
+		go send()
+	} else {
+		send()
+	}
+}
+
+// FormatIPGuardFailureAlert builds the Telegram message for a burst of
+// failed calls (e.g. repeated 401s) from one IP.
+func FormatIPGuardFailureAlert(ip string, count, status int, geo domain.IPGeoInfo) string {
+	var b strings.Builder
+	b.WriteString("⚠️ Nimbus IP Guard — repeated failed calls\n\n")
+	fmt.Fprintf(&b, "IP: %s\n", ip)
+	fmt.Fprintf(&b, "Failed calls: %d+ (last status %d)\n", count, status)
+	if loc := FormatGeoLocation(geo); loc != "" {
+		fmt.Fprintf(&b, "Location: %s\n", loc)
+	}
+	if geo.ASN != "" {
+		if geo.ASNOrg != "" {
+			fmt.Fprintf(&b, "ASN: %s %s\n", geo.ASN, geo.ASNOrg)
+		} else {
+			fmt.Fprintf(&b, "ASN: %s\n", geo.ASN)
+		}
+	}
+	b.WriteString("\nThis IP has no successful call, so it is not in the list. If this isn't you, block it in Settings → Security (Add IP or CIDR manually).")
+	return b.String()
+}
+
+// BackfillIPGuardGeo fills location/ASN for existing exact-IP entries that
+// have none yet (e.g. recorded before the databases were downloaded).
+// Returns how many entries were updated.
+func (s *Services) BackfillIPGuardGeo(ctx context.Context) (int, error) {
+	g := s.IPGuard
+	if g == nil || g.Repo == nil || g.GeoLookup == nil {
+		return 0, nil
+	}
+	entries, err := g.Repo.ListIPGuardEntries(ctx)
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, e := range entries {
+		if e.CountryCode != "" || e.ASN != "" {
+			continue
+		}
+		addr, parseErr := netip.ParseAddr(e.Address)
+		if parseErr != nil {
+			continue // CIDR network entry
+		}
+		info, ok := g.lookupGeo(ctx, addr.Unmap())
+		if !ok {
+			continue
+		}
+		if err := g.Repo.UpdateIPGuardGeo(ctx, e.ID, info); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				continue
+			}
+			return updated, err
+		}
+		updated++
+	}
+	if updated > 0 {
+		g.Invalidate()
+	}
+	return updated, nil
 }
 
 // maybeNotify sends the new-IP Telegram alert at most once per hour per IP
@@ -587,21 +781,11 @@ func (g *IPGuard) maybeNotify(entry domain.IPGuardEntry) {
 		g.mu.Unlock()
 		return
 	}
-	// Prune the rolling-hour window.
-	cutoff := now.Add(-time.Hour)
-	kept := g.alertTimes[:0]
-	for _, t := range g.alertTimes {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
-	}
-	g.alertTimes = kept
-	if len(g.alertTimes) >= ipGuardAlertLimit {
+	if !g.reserveAlertLocked(now) {
 		g.mu.Unlock()
 		log.Printf("ip guard: alert budget reached; new ip %s recorded without telegram alert", entry.Address)
 		return
 	}
-	g.alertTimes = append(g.alertTimes, now)
 	if g.alertAttempts == nil {
 		g.alertAttempts = map[string]time.Time{}
 	}
@@ -772,13 +956,32 @@ func (s *Services) IPGuardStatus(ctx context.Context, currentIP string) (IPGuard
 	if err != nil {
 		return status, err
 	}
-	status.Entries = entries
+	// The list is successful-only: an entry appears once it has at least
+	// one successful response (or immediately for manual allow/block
+	// decisions). Failed-only sightings are still recorded (and burst-
+	// alerted) but hidden here. Legacy rows predating outcome tracking
+	// (LastStatus == 0) stay visible until an outcome is recorded.
+	status.Entries = []domain.IPGuardEntry{}
 	for _, e := range entries {
+		if !ipGuardEntryVisible(e) {
+			continue
+		}
+		status.Entries = append(status.Entries, e)
 		if e.Decision == domain.IPGuardPending {
 			status.PendingCount++
 		}
 	}
 	return status, nil
+}
+
+// ipGuardEntryVisible reports whether an entry belongs in the IP list:
+// successful calls only, plus manual allow/block decisions and legacy
+// rows with no recorded outcome yet.
+func ipGuardEntryVisible(e domain.IPGuardEntry) bool {
+	if e.Decision == domain.IPGuardAllow || e.Decision == domain.IPGuardBlock {
+		return true
+	}
+	return e.SuccessCount > 0 || e.LastStatus == 0
 }
 
 // IPGuardSettingsUpdate carries the UI settings form. Nil pointers leave

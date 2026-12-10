@@ -1312,6 +1312,9 @@ export type IPGuardEntry = {
   city?: string;
   asn?: string;
   asn_org?: string;
+  success_count: number;
+  failed_count: number;
+  last_status?: number;
 };
 
 export type IPGuardStatus = {

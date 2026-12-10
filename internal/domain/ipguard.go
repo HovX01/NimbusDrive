@@ -56,6 +56,11 @@ type IPGuardEntry struct {
 	City          string          `json:"city,omitempty"`
 	ASN           string          `json:"asn,omitempty"`
 	ASNOrg        string          `json:"asn_org,omitempty"`
+	// Outcome counters sampled from completed responses (<400 vs >=400);
+	// entries appear on the first call, successful or not.
+	SuccessCount int `json:"success_count"`
+	FailedCount  int `json:"failed_count"`
+	LastStatus   int `json:"last_status,omitempty"`
 }
 
 // Geo returns the entry's geolocation enrichment.
@@ -144,4 +149,8 @@ type IPGuardRepository interface {
 	MarkIPGuardNotified(ctx context.Context, id string, at time.Time) error
 	// UpdateIPGuardGeo backfills geolocation/ASN fields for an entry.
 	UpdateIPGuardGeo(ctx context.Context, id string, geo IPGeoInfo) error
+	// UpdateIPGuardOutcome records one completed response for the exact-IP
+	// entry at address (success when status < 400, otherwise failure).
+	// ErrNotFound when no exact-IP entry exists (CIDR-covered/static/loopback).
+	UpdateIPGuardOutcome(ctx context.Context, address string, status int) error
 }

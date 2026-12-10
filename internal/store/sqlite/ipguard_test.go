@@ -126,6 +126,23 @@ func TestIPGuardStoreLifecycle(t *testing.T) {
 	if manualGeo.City != "Phnom Penh" || manualGeo.ASN != "AS45753" {
 		t.Fatalf("geo not preserved on upsert update: %+v", manualGeo)
 	}
+	// Outcome counters: success <400, failure >=400, last status tracked.
+	if err := st.UpdateIPGuardOutcome(ctx, "203.0.113.7", 200); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateIPGuardOutcome(ctx, "203.0.113.7", 401); err != nil {
+		t.Fatal(err)
+	}
+	outcomeEntry, err := st.GetIPGuardByAddress(ctx, "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcomeEntry.SuccessCount != 1 || outcomeEntry.FailedCount != 1 || outcomeEntry.LastStatus != 401 {
+		t.Fatalf("outcome = ok:%d failed:%d last:%d, want 1/1/401", outcomeEntry.SuccessCount, outcomeEntry.FailedCount, outcomeEntry.LastStatus)
+	}
+	if err := st.UpdateIPGuardOutcome(ctx, "192.0.2.123", 200); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("outcome on missing address err = %v, want ErrNotFound", err)
+	}
 }
 
 func TestIPGuardSettingsStoreRoundTrip(t *testing.T) {

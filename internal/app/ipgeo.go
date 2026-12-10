@@ -52,6 +52,9 @@ type IPGeoService struct {
 	asnURL  string
 	client  *http.Client
 	current atomic.Pointer[ipGeoReaders]
+	// OnRefresh, when set, runs after databases are swapped in following a
+	// background download (used to backfill existing IP guard entries).
+	OnRefresh func()
 }
 
 func NewIPGeoService(dir, cityURL, asnURL string) *IPGeoService {
@@ -199,6 +202,9 @@ func (s *IPGeoService) RefreshAsync(ctx context.Context) {
 			if readers, err := s.openReaders(); err == nil && readers != nil {
 				s.current.Store(readers)
 				log.Println("ip2geo: databases refreshed")
+				if s.OnRefresh != nil {
+					s.OnRefresh()
+				}
 			} else if err != nil {
 				log.Printf("ip2geo: reloading refreshed databases failed: %v", err)
 			}

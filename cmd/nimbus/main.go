@@ -133,6 +133,20 @@ func main() {
 		}
 		svc.IPGuard.GeoLookup = geoSvc.Lookup
 		svc.IPGuard.GeoReady = geoSvc.Ready
+		geoSvc.OnRefresh = func() {
+			if n, err := svc.BackfillIPGuardGeo(ctx); err == nil && n > 0 {
+				log.Printf("ip2geo: backfilled location/asn for %d existing ip entries", n)
+			} else if err != nil {
+				log.Printf("ip2geo: backfill failed: %v", err)
+			}
+		}
+		if geoSvc.Ready() {
+			if n, err := svc.BackfillIPGuardGeo(ctx); err == nil && n > 0 {
+				log.Printf("ip2geo: backfilled location/asn for %d existing ip entries", n)
+			} else if err != nil {
+				log.Printf("ip2geo: backfill failed: %v", err)
+			}
+		}
 		geoSvc.RefreshAsync(ctx)
 	}
 	switch svc.IPGuard.CurrentMode() {

@@ -146,6 +146,38 @@ func TestIPGuardBlockedIPRejectedInMonitorMode(t *testing.T) {
 	}
 }
 
+func TestIPGuardOutcomeRecordedFromMiddleware(t *testing.T) {
+	// Successful call: entry shows success count + last status 200.
+	ts := newIPGuardTestServer(t, app.IPGuardMonitor, nil, nil)
+	rec := doGuardRequest(ts.handler, "GET", "/api/v1/setup/status", "203.0.113.7:1234", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	entries, err := ts.svc.ListIPGuardEntries(context.Background())
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries = %+v err=%v", entries, err)
+	}
+	if entries[0].SuccessCount != 1 || entries[0].LastStatus != 200 {
+		t.Fatalf("success outcome = %+v", entries[0])
+	}
+	// Guard-blocked call: failure counted with last status 403.
+	ts2 := newIPGuardTestServer(t, app.IPGuardMonitor, nil, nil)
+	if _, err := ts2.svc.CreateIPGuardEntry(context.Background(), "198.51.100.66", domain.IPGuardBlock, "scanner"); err != nil {
+		t.Fatal(err)
+	}
+	rec = doGuardRequest(ts2.handler, "GET", "/api/v1/setup/status", "198.51.100.66:1234", nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("blocked status = %d", rec.Code)
+	}
+	entries, err = ts2.svc.ListIPGuardEntries(context.Background())
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries = %+v err=%v", entries, err)
+	}
+	if entries[0].FailedCount != 1 || entries[0].LastStatus != 403 {
+		t.Fatalf("blocked outcome = %+v", entries[0])
+	}
+}
+
 func TestIPGuardAppliesScope(t *testing.T) {
 	cases := []struct {
 		method, path string

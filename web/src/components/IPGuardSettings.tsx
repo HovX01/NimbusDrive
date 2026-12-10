@@ -35,6 +35,14 @@ function fmtGeo(geo?: IPGeoInfo | null): string {
   return [loc, asn].filter(Boolean).join(" · ");
 }
 
+function outcomeText(entry: IPGuardEntry): string {
+  const parts: string[] = [];
+  if (entry.success_count > 0) parts.push(`${entry.success_count} ok`);
+  if (entry.failed_count > 0) parts.push(`${entry.failed_count} failed`);
+  if (entry.last_status) parts.push(`last ${entry.last_status}`);
+  return parts.join(" · ");
+}
+
 function isPrivateAddress(address: string): boolean {
   const v4 = address.split(".");
   if (v4.length === 4) {
@@ -290,8 +298,12 @@ export function IPGuardSettings({ token }: { token: string }) {
           </Button>
         </div>
 
+        <p className="text-xs text-muted-foreground">
+          Listed here: IPs with at least one successful call, plus anything you manually allow/block. IPs that only
+          fail (e.g. repeated 401s) are not listed, but bursts of 10+ failures send a Telegram alert.
+        </p>
         {!status || status.entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No IPs seen yet. The first API call from a new IP will appear here and be sent to your Telegram.</p>
+          <p className="text-sm text-muted-foreground">No successful IPs yet. The first successful API call from a new IP will appear here and be sent to your Telegram.</p>
         ) : (
           <div className="grid gap-2">
             {status.entries.map((entry) => (
@@ -304,6 +316,7 @@ export function IPGuardSettings({ token }: { token: string }) {
                   </span>
                   <small className="truncate text-xs text-muted-foreground">
                     First {fmtDateTime(entry.first_seen_at)} · Last {fmtDateTime(entry.last_seen_at)} · {entry.request_count} requests
+                    {outcomeText(entry) ? ` · ${outcomeText(entry)}` : ""}
                     {entry.last_path ? ` · ${entry.last_path}` : ""}
                   </small>
                   {entry.last_user_agent && <small className="truncate text-xs text-muted-foreground">{entry.last_user_agent}</small>}
