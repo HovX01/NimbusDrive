@@ -4,6 +4,7 @@ import {
   ExternalLink,
   Film,
   FolderInput,
+  FolderOpen,
   Link2,
   MoreVertical,
   PenLine,
@@ -16,6 +17,7 @@ import { isNodeDrag, readNodeDragData, setNodeDragData } from "../lib/drag";
 import { previewKind } from "../lib/files";
 import { cn } from "@/lib/utils";
 import { FileThumb } from "./FileThumb";
+import { FolderCover } from "./FolderCover";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import {
@@ -110,16 +112,16 @@ export function DriveCard({
         if (ids.length) onDragMove?.(ids);
       }}
       className={cn(
-        "group relative flex flex-col overflow-hidden rounded-xl border bg-card transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-[0_14px_36px_-14px_oklch(0.72_0.135_222/0.45)]",
-        selected ? "border-primary vault-glow" : "border-border/80",
+        "group relative flex flex-col overflow-hidden rounded-xl border bg-card transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-md",
+        selected ? "border-primary vault-glow" : "border-border",
         inspected && !selected && "border-primary/60 bg-accent/40",
         dropOver && "border-primary bg-accent/40 ring-2 ring-primary/40",
       )}
     >
-      <div className="flex min-h-[52px] items-center gap-1.5 bg-muted/25 py-1.5 pl-2 pr-1.5">
+      <div className="order-last flex min-h-[52px] items-center gap-1.5 bg-card py-1.5 pl-2 pr-1.5">
         <span
           className={cn(
-            "absolute left-2 top-[62px] z-20 grid h-7 w-7 place-items-center rounded-md bg-background/85 shadow-sm backdrop-blur transition-opacity [@media(hover:none)]:opacity-60",
+            "absolute left-2 top-2 z-20 grid h-7 w-7 place-items-center rounded-md bg-background/85 shadow-sm backdrop-blur transition-opacity [@media(hover:none)]:opacity-60",
             selectionMode || selected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
           )}
           onClick={(e) => e.stopPropagation()}
@@ -138,7 +140,7 @@ export function DriveCard({
           className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-muted/60"
         >
           <span className="grid min-w-0 flex-1">
-            <span className="truncate text-[13px] font-semibold tracking-tight">{node.name}</span>
+            <span className="line-clamp-2 break-words text-[13px] font-semibold leading-snug tracking-tight">{node.name}</span>
             {subtitle && <span className="truncate text-xs text-muted-foreground">{subtitle}</span>}
           </span>
         </button>
@@ -225,7 +227,7 @@ export function DriveCard({
           onOpen();
         }}
         aria-label={selectionMode ? `Select ${node.name}` : `Open ${node.name}`}
-        className="relative block w-full cursor-pointer overflow-hidden border-t bg-card text-left"
+        className="relative order-first block w-full cursor-pointer overflow-hidden bg-card text-left"
       >
         {!trashMode && (kind === "video" || kind === "image") && onEditVideo && (
           <span
@@ -246,13 +248,22 @@ export function DriveCard({
             <Scissors className="h-3 w-3" /> Edit
           </span>
         )}
-        <FileThumb
-          token={token}
-          id={node.id}
-          name={node.name}
-          mime={node.mime_type}
-          isFolder={node.type === "folder"}
-        />
+        {node.type === "folder" && (
+          <span aria-hidden className="absolute bottom-2 right-2 z-10 grid h-7 w-7 place-items-center rounded-full bg-background/90 text-amber-600 shadow-sm ring-1 ring-border">
+            <FolderOpen className="h-3.5 w-3.5" />
+          </span>
+        )}
+        {node.type === "folder" ? (
+          <FolderCover token={token} folderId={node.id} folderName={node.name} />
+        ) : (
+          <FileThumb
+            token={token}
+            id={node.id}
+            name={node.name}
+            mime={node.mime_type}
+            isFolder={false}
+          />
+        )}
       </button>
     </article>
   );

@@ -17,7 +17,7 @@ function AuthShell({ children }: { children: React.ReactNode }) {
         className="pointer-events-none absolute left-1/2 top-1/2 h-[560px] w-[560px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-70"
         style={{
           background:
-            "radial-gradient(closest-side, oklch(0.72 0.135 222 / 0.2), oklch(0.55 0.16 292 / 0.1) 55%, transparent 75%)",
+            "radial-gradient(closest-side, oklch(0.52 0.19 268 / 0.14), oklch(0.62 0.14 210 / 0.08) 55%, transparent 75%)",
         }}
       />
       <div className="relative w-full max-w-[440px]">
@@ -78,7 +78,7 @@ export function AccessKeyScreen(props: AccessProps) {
 
   return (
     <AuthShell>
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-[0_8px_24px_-8px_oklch(0.72_0.135_222/0.9)]">
+      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
         <KeyRound className="h-5 w-5" />
       </div>
       <div>

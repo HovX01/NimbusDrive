@@ -35,32 +35,32 @@
 }
 
 :root {
-  color-scheme: dark;
-  /* Midnight Vault — files sleep in Telegram channels; the UI is the vault door at night. */
-  --background: oklch(0.165 0.028 258);
-  --foreground: oklch(0.94 0.012 250);
-  --card: oklch(0.205 0.032 259);
-  --card-foreground: oklch(0.94 0.012 250);
-  --popover: oklch(0.225 0.034 259);
-  --popover-foreground: oklch(0.94 0.012 250);
-  --primary: oklch(0.72 0.135 222);
-  --primary-foreground: oklch(0.145 0.035 258);
-  --secondary: oklch(0.26 0.034 259);
-  --secondary-foreground: oklch(0.9 0.02 250);
-  --muted: oklch(0.245 0.03 259);
-  --muted-foreground: oklch(0.74 0.022 250);
-  --accent: oklch(0.31 0.07 232);
-  --accent-foreground: oklch(0.88 0.07 228);
-  --destructive: oklch(0.68 0.19 22);
-  --destructive-foreground: oklch(0.98 0.01 250);
-  --border: oklch(0.32 0.032 259);
-  --input: oklch(0.32 0.032 259);
-  --ring: oklch(0.72 0.135 222);
-  --radius: 0.75rem;
-  --chart-1: oklch(0.72 0.135 222);
-  --chart-2: oklch(0.62 0.17 292);
-  --chart-3: oklch(0.78 0.13 78);
-  --chart-4: oklch(0.72 0.09 185);
+  color-scheme: light;
+  /* Personal OS — bright, calm, spacious. Your cloud as a home screen, not a file manager. */
+  --background: oklch(0.975 0.004 260);
+  --foreground: oklch(0.23 0.02 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.23 0.02 260);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.23 0.02 260);
+  --primary: oklch(0.52 0.19 268);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.94 0.006 260);
+  --secondary-foreground: oklch(0.35 0.03 260);
+  --muted: oklch(0.94 0.006 260);
+  --muted-foreground: oklch(0.5 0.02 260);
+  --accent: oklch(0.93 0.03 270);
+  --accent-foreground: oklch(0.38 0.12 270);
+  --destructive: oklch(0.55 0.21 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.9 0.008 260);
+  --input: oklch(0.9 0.008 260);
+  --ring: oklch(0.52 0.19 268);
+  --radius: 0.875rem;
+  --chart-1: oklch(0.52 0.19 268);
+  --chart-2: oklch(0.62 0.14 210);
+  --chart-3: oklch(0.72 0.15 75);
+  --chart-4: oklch(0.65 0.14 165);
 }
 
 @layer base {
@@ -74,18 +74,8 @@
   }
   body {
     background-color: var(--background);
-    /* Night-sky glow: cyan moonlight top-left, violet depth bottom-right. Fixed so panels scroll over it. */
-    background-image:
-      radial-gradient(720px 420px at 12% -8%, oklch(0.72 0.135 222 / 0.16), transparent 62%),
-      radial-gradient(820px 520px at 92% 108%, oklch(0.55 0.16 292 / 0.13), transparent 64%),
-      radial-gradient(1px 1px at 22% 18%, rgb(255 255 255 / 0.65), transparent 100%),
-      radial-gradient(1.5px 1.5px at 68% 9%, rgb(255 255 255 / 0.5), transparent 100%),
-      radial-gradient(1.5px 1.5px at 84% 26%, rgb(255 255 255 / 0.55), transparent 100%),
-      radial-gradient(1px 1px at 45% 32%, rgb(255 255 255 / 0.4), transparent 100%),
-      radial-gradient(1px 1px at 12% 44%, rgb(255 255 255 / 0.35), transparent 100%),
-      radial-gradient(1px 1px at 58% 58%, rgb(255 255 255 / 0.3), transparent 100%),
-      radial-gradient(1.5px 1.5px at 93% 52%, rgb(255 255 255 / 0.4), transparent 100%),
-      radial-gradient(1px 1px at 33% 71%, rgb(255 255 255 / 0.3), transparent 100%);
+    /* Soft morning wash behind the home screen. */
+    background-image: radial-gradient(900px 420px at 50% -10%, oklch(0.52 0.19 268 / 0.07), transparent 65%);
     background-attachment: fixed;
     color: var(--foreground);
     font-family: var(--font-sans);
@@ -94,7 +84,7 @@
     text-rendering: optimizeLegibility;
   }
   ::selection {
-    background: oklch(0.72 0.135 222 / 0.85);
+    background: oklch(0.52 0.19 268 / 0.9);
     color: var(--primary-foreground);
   }
   input,
@@ -104,20 +94,20 @@
   /* Themed scrollbars — part of the vault, not browser defaults. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: oklch(0.4 0.04 259) transparent;
+    scrollbar-color: oklch(0.82 0.01 260) transparent;
   }
   *::-webkit-scrollbar {
     width: 10px;
     height: 10px;
   }
   *::-webkit-scrollbar-thumb {
-    background: oklch(0.38 0.04 259);
+    background: oklch(0.82 0.01 260);
     border: 3px solid transparent;
     border-radius: 999px;
     background-clip: padding-box;
   }
   *::-webkit-scrollbar-thumb:hover {
-    background: oklch(0.5 0.07 240);
+    background: oklch(0.68 0.04 270);
     background-clip: padding-box;
   }
 }
@@ -128,20 +118,20 @@
     letter-spacing: -0.02em;
   }
   .nimbus-card-shadow {
-    box-shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 10px 28px -14px rgb(0 0 0 / 0.55);
+    box-shadow: 0 1px 2px rgb(16 24 40 / 0.04), 0 8px 24px -12px rgb(16 24 40 / 0.12);
   }
   .nimbus-card-shadow-lg {
-    box-shadow: 0 1px 0 rgb(255 255 255 / 0.06) inset, 0 24px 60px -18px rgb(0 0 0 / 0.7);
+    box-shadow: 0 2px 4px rgb(16 24 40 / 0.05), 0 24px 48px -16px rgb(16 24 40 / 0.18);
   }
   /* Vault glass: only for the shell frame and auth door, where depth behind it is the point. */
   .vault-glass {
-    background: oklch(0.205 0.032 259 / 0.78);
-    backdrop-filter: blur(16px) saturate(1.35);
-    -webkit-backdrop-filter: blur(16px) saturate(1.35);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), inset 0 0 0 1px oklch(0.72 0.135 222 / 0.06), 0 16px 40px -20px rgb(0 0 0 / 0.65);
+    background: oklch(1 0 0 / 0.78);
+    backdrop-filter: blur(16px) saturate(1.4);
+    -webkit-backdrop-filter: blur(16px) saturate(1.4);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 16px 40px -20px rgb(16 24 40 / 0.25);
   }
   .vault-glow {
-    box-shadow: 0 0 0 1px oklch(0.72 0.135 222 / 0.28), 0 8px 32px -10px oklch(0.72 0.135 222 / 0.45);
+    box-shadow: 0 0 0 1px oklch(0.52 0.19 268 / 0.3), 0 8px 28px -10px oklch(0.52 0.19 268 / 0.4);
   }
   @media (prefers-reduced-motion: reduce) {
     *,

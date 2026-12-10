@@ -1,62 +1,75 @@
-# Nimbus design system — Midnight Vault
+# Nimbus design system — Personal OS
 
-> Supersedes the previous warm-paper light theme. User-pinned direction (Dec 2026):
-> a personal drive whose bytes sleep in Telegram channels is presented as a
-> **midnight vault you enter**, not a generic light Drive clone.
+> Supersedes Midnight Vault (dark) and the 3-Pane Pro layout. User-pinned
+> direction (Dec 2026): the previous dark sidebar layouts were rejected as
+> "same old layout, too dark, too crowded, generic boxes". Nimbus is now a
+> **bright personal-OS home screen**: widgets first, folders as cover tiles,
+> one clean file pane, floating pill navigation.
 
 ## Scene & mode
-Operate mode. One owner-operator, mostly at night, on desktop and phone.
-Scanability and familiar affordances outrank decoration; the vault identity
-lives in ground, colour commitment, type character, and a few signature
-surfaces (auth door, sidebar frame, mobile dock).
+Operate mode. One owner-operator, all day, desktop and phone. Familiar,
+spacious, calm — identity lives in the home-screen widget composition,
+cover tiles, and the floating dock, not in chrome.
 
-## Colour (all in `web/src/index.css` `:root`, OKLCH, dark only)
+## Colour (all in `web/src/index.css` `:root`, OKLCH, light only)
 | Token | Value | Role |
 |---|---|---|
-| `--background` | `oklch(0.165 0.028 258)` | Ink-navy field; body adds a fixed cyan moonlight glow top-left, violet depth bottom-right, sparse 1px stars |
-| `--card` / `--popover` | `0.205` / `0.225` (259) | Panels, dialogs, menus |
-| `--primary` | `oklch(0.72 0.135 222)` | Sky-cyan accent: primary actions, active nav/view states, selection, focus rings, chart 1 |
-| `--primary-foreground` | `oklch(0.145 0.035 258)` | Ink text on cyan (contrast 8.3:1) |
-| `--muted-foreground` | `oklch(0.74 0.022 250)` | Secondary text (≥7.8:1 on bg/card) |
-| `--accent` | `oklch(0.31 0.07 232)` | Hover washes, drop targets |
-| `--chart-2/3/4` | violet 292 / amber 78 / teal 185 | Dashboard kind colours — bars must match legend dots (`Progress indicatorClassName`) |
-| `--radius` | `0.75rem` | Cards 12px; pills only for small toggles/chips |
+| `--background` | `oklch(0.975 0.004 260)` | Near-white field; body adds one soft indigo wash at the top |
+| `--card` / `--popover` | white | Widgets, tiles, menus, dialogs |
+| `--primary` | `oklch(0.52 0.19 268)` | Indigo-violet accent: Upload, active dock pill, view toggle, chart 1, focus rings |
+| `--primary-foreground` | white | Text on primary (≥4.5:1) |
+| `--muted` / `--secondary` | `oklch(0.94 0.006 260)` | Search fields, segmented controls, tinted icon chips |
+| `--muted-foreground` | `oklch(0.5 0.02 260)` | Secondary text (≥5.3:1 on bg/card) |
+| `--accent` | `oklch(0.93 0.03 270)` | Hover washes |
+| `--chart-2/3/4` | cyan 210 / amber 75 / emerald 165 | Storage-by-kind bars — must match legend (`Progress indicatorClassName`) |
+| `--radius` | `0.875rem` | Cards 14–24px in components; pills for dock/toggles/chips |
+
+Kind tints (`FileThumb`): folder amber-50/600, image cyan, video violet,
+audio teal, pdf rose, text sky, archive orange — saturated glyph on a
+pastel pool, never *-300 on white.
 
 ## Type
-- **Manrope** (600–800) — display: page titles, stat numerals, card/dialog titles, wordmark. Tight tracking (−0.02em).
+- **Manrope** (600–800) — display: greeting, page titles, widget numerals, card titles.
 - **Inter** — UI body, buttons, inputs, tables.
-- **IBM Plex Mono** — data labels only: nav group labels, stat labels, counts/meta lines, table headers, code chips. Never body copy.
+- **IBM Plex Mono** — data labels only: widget labels, counts/meta, table headers, code chips.
 
-## Surfaces & signature moves
-- `.vault-glass` — blur + inner top highlight + soft shadow; reserved for the sidebar frame, auth door card, and nothing else. Flat panels elsewhere carry border **or** shadow, never both.
-- `.vault-glow` — cyan ring + outer glow; selection, empty-state icon tiles.
-- Kind-tinted file glyphs (`FileThumb`): folder amber, image cyan, video violet, audio teal, pdf rose, text sky, archive orange — a moonlight pool behind each glyph over ink.
-- Mobile dock: solid `bg-popover` (never translucent over content) with a fixed fade strip (`from-background`) above it so scrolling content dissolves instead of clipping.
-- Auth: drenched glow behind the door card is the one theatrical moment; error alerts always print problem + recovery.
+## Layout — Personal OS (no sidebar, no inspector)
+- **Top bar** (sticky, blur): brand button (→ Home) left, centered ⌘K search
+  pill on Drive/Trash (mobile gets its own search row in the file pane),
+  Upload + user menu right. Content column `max-w-[1180px]`, generous padding.
+- **Home** (section id `dashboard`): greeting by time of day + storage line;
+  widget grid — Storage hero (span 7, by-kind bars), Quick actions (span 5,
+  Upload/New folder/Fetch/Note tiles), Recent media (span 12, snap-x cover
+  carousel from drive root), Folders (span 12, big cover tiles → Drive),
+  Upload activity (span 7, 14-day bars), Trash retention (span 5, Run now).
+  Every grid card carries `min-w-0` — a wide child must never stretch the page.
+- **Drive / Trash**: single pane. Breadcrumb pills → Manrope title + mono
+  count → actions row (Grid/List segmented, New folder, Note, Fetch) →
+  files. Grid = cover tiles (artwork top, name + menu below, checkbox on the
+  artwork corner, visible at rest on touch). List = clean rows in one card
+  (Type hides <sm, Size/Location hide <md). Click opens; selection toolbar
+  appears in place. Drag-and-drop upload/move unchanged.
+- **Floating dock**: centered pill, all viewports — Home, Drive, Upload FAB
+  (create sheet: Upload/New folder/Note/Fetch), Trash, More (sheet: Home,
+  Trash, Storage API, S3 Buckets, Sign out). Active = indigo pill. Hides on
+  scroll down, returns on scroll up; sheets anchor above it. Content gets
+  safe-area bottom clearance and a fade strip above the dock. Selecting
+  files raises a dark floating selection bar (count / Clear / Select all /
+  Move / Delete) above the dock; `/` focuses search, `Esc` in search clears
+  it, `⌘K` focuses search at any time. Section switches fade once (200ms).
+- **Settings / S3**: shared `PageHeader` in the same centered column.
 
 ## Interaction rules
-- Cyan carries primary action, current section/view, and selection only — not decoration.
-- Disabled primary buttons keep `opacity-80` so the label stays legible.
-- Grid checkboxes overlay the thumbnail: hidden at rest on hover-capable pointers, 60% at rest on touch (`[@media(hover:none)]`), full in selection mode.
-- Motion: 150–250ms state transitions, exponential ease-out, `prefers-reduced-motion` honoured. No page-load choreography.
-- Browser chrome is themed: selection, caret, scrollbars, focus rings all draw from the tokens.
+- Indigo carries primary actions, active nav/view states, and focus only.
+- Disabled primary buttons keep `opacity-80` so labels stay legible.
+- Errors print problem + recovery. Empty states teach with a real action.
+- Motion: 150–250ms state transitions, exponential ease-out,
+  `prefers-reduced-motion` honoured. No page-load choreography.
+- Browser chrome themed: selection, caret, scrollbars, focus rings.
 
-## Durable UX principles (unchanged by the reskin)
-User-first hierarchy; one design system composed into screens; every component
-has default/hover/focus/active/disabled/loading/success/error/empty states;
-skeletons over spinners; errors say what happened and what to do next; empty
-states teach with a real action; semantic HTML and keyboard access first;
-responsive behaviour is structural (sidebar collapse, dock, table density);
-frontend never validates trust — the server authorises.
-
-## Layout — 3-Pane Pro (Dec 2026, user-pinned)
-
-Replaces the previous single-canvas sidebar+table layout. Three panes from `lg` (≥1024px):
-
-1. **Nav pane** (260px, collapsible to 72px rail): brand, FILES/STORAGE groups, user footer. Vault-glass.
-2. **Work pane** (flexible): pane toolbar (⌘K-focused search with kbd hint, Grid/List toggle, New folder / Note / Fetch / cyan Upload), breadcrumb, Manrope folder title with mono count, dense file table or grid. Row click inspects; name/thumb click opens (unchanged flow); drag-and-drop upload/move unchanged.
-3. **Inspector pane** (300px at `lg`, 340px at `xl`, sticky, `border-l`): last clicked / single-selected item — large preview surface, name, kind badge, type/size/status metadata, full action stack (Open, Download, Share, Send to Telegram, Media Studio, Edit, Rename, Move, Delete). Multi-selection shows bulk Move/Delete. Empty state teaches the pane. At `lg` (1024–1279px) the nav pane is forced to its 72px rail so all three panes fit. Below `lg` the pane is hidden and the preview modal carries the job. Clicking a row/card inspects (highlighted in pane 2); opening is explicit via double-click, the inspector's Open button, or the item menu.
-
-Dashboard is a **bento grid** (`lg:grid-cols-12`): Stored hero (span 5, 40px numeral) + Files (3) + In trash (4); activity chart (7) + by-type (5); by-channel (7, with channel-count badge) + trash retention (5). Mobile stacks hero-first.
-
-Settings, S3 Buckets, and Trash render inside panes 1–2 with the shared `PageHeader`; Trash also gets the inspector (Delete forever).
+## Durable UX principles (unchanged by reskins)
+User-first hierarchy; one design system composed into screens; every
+component has default/hover/focus/active/disabled/loading/success/error/
+empty states; skeletons over spinners; semantic HTML and keyboard access
+first; responsive behaviour is structural; frontend never validates trust —
+the server authorises.

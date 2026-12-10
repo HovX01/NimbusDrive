@@ -11,7 +11,7 @@ export function BrandMark({ large = false, showWordmark = true, sub }: Props) {
     <div className="flex items-center gap-2.5">
       <img
         className={cn(
-          "object-cover ring-1 ring-primary/40 shadow-[0_0_18px_-4px_oklch(0.72_0.135_222/0.7)]",
+          "object-cover shadow-sm ring-1 ring-border",
           large ? "h-10 w-10 rounded-xl" : "h-7 w-7 rounded-lg",
         )}
         src="/logo.png"

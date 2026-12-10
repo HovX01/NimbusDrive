@@ -980,7 +980,7 @@ export default function App() {
       <PromptDialog
         open={mkdirOpen}
         title="New folder"
-        description="Give your new folder a name in the vault."
+        description="Give your new folder a name."
         label="Folder name"
         placeholder="e.g. Vacation photos"
         confirmLabel="Create folder"

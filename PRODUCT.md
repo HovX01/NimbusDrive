@@ -13,11 +13,11 @@ A personal cloud drive whose file bytes live in the owner's own Telegram channel
 3. See storage truth: dashboard by kind/channel, trash retention, DB backup to Telegram.
 4. Expose storage to tools: Storage API keys and S3 buckets/gateway.
 
-## Visual world — Midnight Vault (user-pinned, Dec 2026)
-The drive is a vault you enter at night: files sleep in Telegram channels, so the UI is deep ink-navy with cyan moonlight, glass-dark shell panels, Manrope display type, Inter UI text, and IBM Plex Mono for data labels (counts, sizes, nav groups). Warm-paper light theme was retired as interchangeable with generic Drive clones.
+## Visual world — Personal OS (user-pinned, Dec 2026)
+Bright home-screen layout: no sidebar or inspector. A top bar (brand, ⌘K search, Upload, user), a greeting + widget home screen (storage hero, quick actions, recent media, folder cover tiles, activity, trash retention), a single-pane file view (cover-tile grid or clean list), and a floating pill dock (Home / Drive / Upload / Trash / More). Manrope display, Inter UI, IBM Plex Mono data labels, indigo accent on near-white. Earlier dark Midnight Vault and 3-Pane Pro layouts were rejected by the user as crowded and same-y.
 
 ## Constraints
-- Operate mode: scanability and familiar affordances outrank decoration; one accent (cyan) carries primary actions, selection, and active states.
+- Operate mode: scanability and familiar affordances outrank decoration; one accent (indigo) carries primary actions, active navigation/view states, and focus.
 - Every interactive element keeps hover/focus/active/disabled/loading/error states; errors name the problem and the recovery.
 - Motion is state feedback (150–250ms), respects `prefers-reduced-motion`.
 - Never trust frontend validation; sensitive operations are authorised on the server.

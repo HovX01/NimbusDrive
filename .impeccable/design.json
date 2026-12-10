@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-10T01:37:38.523105+00:00",
+  "title": "Design System: Nimbus \u2014 Personal OS",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Indigo Violet",
+        "canonical": "oklch(0.52 0.19 268)",
+        "tonalRamp": [
+          "oklch(0.15 0.107 268)",
+          "oklch(0.28 0.143 268)",
+          "oklch(0.42 0.181 268)",
+          "oklch(0.55 0.19 268)",
+          "oklch(0.68 0.19 268)",
+          "oklch(0.78 0.19 268)",
+          "oklch(0.87 0.19 268)",
+          "oklch(0.95 0.19 268)"
+        ]
+      },
+      "background": {
+        "role": "neutral",
+        "displayName": "Home Paper",
+        "canonical": "oklch(0.975 0.004 260)",
+        "tonalRamp": [
+          "oklch(0.15 0.006 260)",
+          "oklch(0.28 0.008 260)",
+          "oklch(0.42 0.01 260)",
+          "oklch(0.55 0.01 260)",
+          "oklch(0.68 0.01 260)",
+          "oklch(0.78 0.01 260)",
+          "oklch(0.87 0.01 260)",
+          "oklch(0.95 0.01 260)"
+        ]
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "Widget White",
+        "canonical": "oklch(1 0 0)",
+        "tonalRamp": [
+          "oklch(0.15 0.002 260)",
+          "oklch(0.28 0.003 260)",
+          "oklch(0.42 0.004 260)",
+          "oklch(0.55 0.004 260)",
+          "oklch(0.68 0.004 260)",
+          "oklch(0.78 0.004 260)",
+          "oklch(0.87 0.004 260)",
+          "oklch(0.95 0.004 260)"
+        ]
+      },
+      "chart-cyan": {
+        "role": "secondary",
+        "displayName": "Chart Cyan",
+        "canonical": "oklch(0.62 0.14 210)",
+        "tonalRamp": [
+          "oklch(0.15 0.079 210)",
+          "oklch(0.28 0.105 210)",
+          "oklch(0.42 0.133 210)",
+          "oklch(0.55 0.14 210)",
+          "oklch(0.68 0.14 210)",
+          "oklch(0.78 0.14 210)",
+          "oklch(0.87 0.14 210)",
+          "oklch(0.95 0.14 210)"
+        ]
+      },
+      "chart-amber": {
+        "role": "secondary",
+        "displayName": "Chart Amber",
+        "canonical": "oklch(0.72 0.15 75)",
+        "tonalRamp": [
+          "oklch(0.15 0.085 75)",
+          "oklch(0.28 0.113 75)",
+          "oklch(0.42 0.143 75)",
+          "oklch(0.55 0.15 75)",
+          "oklch(0.68 0.15 75)",
+          "oklch(0.78 0.15 75)",
+          "oklch(0.87 0.15 75)",
+          "oklch(0.95 0.15 75)"
+        ]
+      },
+      "chart-emerald": {
+        "role": "secondary",
+        "displayName": "Chart Emerald",
+        "canonical": "oklch(0.65 0.14 165)",
+        "tonalRamp": [
+          "oklch(0.15 0.079 165)",
+          "oklch(0.28 0.105 165)",
+          "oklch(0.42 0.133 165)",
+          "oklch(0.55 0.14 165)",
+          "oklch(0.68 0.14 165)",
+          "oklch(0.78 0.14 165)",
+          "oklch(0.87 0.14 165)",
+          "oklch(0.95 0.14 165)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Manrope ExtraBold",
+        "purpose": "Greeting, page titles, widget numerals."
+      },
+      "body": {
+        "displayName": "Inter",
+        "purpose": "UI text, buttons, inputs, tables."
+      },
+      "mono": {
+        "displayName": "IBM Plex Mono",
+        "purpose": "Data labels only: widget labels, counts, table headers."
+      }
+    },
+    "shadowMeta": {
+      "card": {
+        "displayName": "Widget",
+        "value": "0 1px 2px rgb(16 24 40 / 0.04), 0 8px 24px -12px rgb(16 24 40 / 0.12)"
+      },
+      "dock": {
+        "displayName": "Floating Dock",
+        "value": "0 12px 32px -12px rgb(16 24 40 / 0.25)"
+      }
+    },
+    "motionMeta": {
+      "duration": {
+        "displayName": "State transitions",
+        "value": "150-250ms ease-out"
+      },
+      "reducedMotion": "@media (prefers-reduced-motion: reduce) collapses durations in index.css utilities."
+    },
+    "breakpoints": {
+      "sm": 640,
+      "md": 768,
+      "lg": 1024
+    }
+  },
+  "narrative": {
+    "northStar": "Your cloud as a home screen, not a file manager.",
+    "overview": "Bright Personal OS layout: top bar, greeting and widgets, folder cover tiles, single-pane file view, floating pill dock. No sidebar, no inspector.",
+    "keyCharacteristics": [
+      "Near-white field with indigo accent",
+      "Manrope greeting + Inter UI + Plex Mono labels",
+      "Widget home (storage, quick actions, recent media, folders, activity, retention)",
+      "Cover-tile file grid, clean list rows"
+    ],
+    "rules": [
+      {
+        "section": "Layout",
+        "name": "No-Chrome Rule",
+        "text": "No permanent sidebar or inspector; navigation is the top bar plus floating dock.",
+        "rule": "No-Chrome Rule"
+      }
+    ],
+    "dos": [
+      "Every home grid card carries min-w-0",
+      "Bars match legend colours",
+      "Errors print problem plus recovery"
+    ],
+    "donts": [
+      "No dark theme",
+      "No sidebar/inspector panes",
+      "No wide flex row without min-w-0 containment"
+    ]
+  }
+}

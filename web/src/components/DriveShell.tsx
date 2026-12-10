@@ -11,14 +11,13 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
-  KeyRound,
+  Home,
   LayoutDashboard,
   LayoutGrid,
   Link2,
   List as ListIcon,
   LogOut,
   Move,
-  PanelLeftClose,
   PenLine,
   Plus,
   Scissors,
@@ -33,13 +32,11 @@ import {
 } from "lucide-react";
 import { searchFiles, type Node, type SearchHit, type User } from "../api";
 import { formatBytes, isPreviewable, previewKind } from "../lib/files";
-import { DashboardPage } from "./DashboardPage";
-import { HeaderLeadingContext } from "./PageHeader";
+import { HomePage } from "./HomePage";
 import { cn } from "@/lib/utils";
 import { BrandMark } from "./BrandMark";
 import { DriveCard } from "./DriveCard";
-import { InspectorPanel } from "./InspectorPanel";
-import { FileThumb, KindIcon } from "./FileThumb";
+import { FileThumb } from "./FileThumb";
 import { PreviewModal } from "./PreviewModal";
 import { NoteModal } from "./NoteModal";
 import { FetchModal } from "./FetchModal";
@@ -51,7 +48,6 @@ import { SettingsPage } from "./SettingsPage";
 import { S3BucketsPage } from "./S3BucketsPage";
 import { isFileDrag, isNodeDrag, readNodeDragData, setNodeDragData } from "../lib/drag";
 import { Alert, AlertDescription } from "./ui/alert";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import { Checkbox } from "./ui/checkbox";
@@ -66,8 +62,7 @@ import { Input } from "./ui/input";
 import { Separator } from "./ui/separator";
 import { Skeleton } from "./ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
-import { Sheet, SheetContent } from "./ui/sheet";
+import { TooltipProvider } from "./ui/tooltip";
 
 type Crumb = { id: string; name: string };
 type ViewMode = "grid" | "list";
@@ -171,7 +166,6 @@ export function DriveShell(props: Props) {
   const [fetchMessage, setFetchMessage] = useState("");
   const [dockSheet, setDockSheet] = useState<null | "create" | "more">(null);
   const [dockHidden, setDockHidden] = useState(false);
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("nimbus_sidebar") === "collapsed");
   const [mediaNode, setMediaNode] = useState<Node | null>(null);
   const [editVideoNode, setEditVideoNode] = useState<Node | null>(null);
   const [pendingFetchUrl, setPendingFetchUrl] = useState("");
@@ -186,21 +180,7 @@ export function DriveShell(props: Props) {
     onSharedFetchConsumed?.();
   }, [sharedFetchUrl, onSharedFetchConsumed]);
   const [dragOver, setDragOver] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [inspectorId, setInspectorId] = useState<string | null>(null);
-  const [lgOnly, setLgOnly] = useState(
-    () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px) and (max-width: 1279.98px)").matches,
-  );
-  useEffect(() => {
-    const mq = window.matchMedia("(min-width: 1024px) and (max-width: 1279.98px)");
-    const fn = () => setLgOnly(mq.matches);
-    fn();
-    mq.addEventListener("change", fn);
-    return () => mq.removeEventListener("change", fn);
-  }, []);
-  const isFileSection = section === "drive" || section === "trash";
-  const effectiveCollapsed = collapsed || (lgOnly && isFileSection);
   const [moveIds, setMoveIds] = useState<string[] | null>(null);
   const [crumbDrop, setCrumbDrop] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -229,7 +209,6 @@ export function DriveShell(props: Props) {
 
   useEffect(() => {
     setSelected(new Set());
-    setInspectorId(null);
   }, [trail]);
 
   useEffect(() => {
@@ -348,9 +327,6 @@ export function DriveShell(props: Props) {
 
   const previewIndex = preview ? previewPlaylist.findIndex((n) => n.id === preview.id) : -1;
 
-  const inspectorNode =
-    displayed.find((n) => n.id === inspectorId) ??
-    (selected.size === 1 ? displayed.find((n) => selected.has(n.id)) ?? null : null);
 
   const pathById = useMemo(() => {
     const m = new Map<string, Crumb[]>();
@@ -365,7 +341,6 @@ export function DriveShell(props: Props) {
     displayed.length > 0 && displayed.every((n) => selected.has(n.id));
 
   function toggleSelect(id: string) {
-    setInspectorId((cur) => (cur === id ? cur : id));
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -407,7 +382,6 @@ export function DriveShell(props: Props) {
   }
 
   function openNode(n: Node) {
-    setInspectorId(n.id);
     if (trashMode) {
       if (n.type === "file") setPreview(n);
       return;
@@ -441,11 +415,23 @@ export function DriveShell(props: Props) {
         const el = document.getElementById("drive-search") as HTMLInputElement | null;
         if (el && !el.disabled) { e.preventDefault(); el.focus(); el.select(); }
       }
+      const targetId = (e.target as HTMLElement)?.id ?? "";
+      if (e.key === "/" && !targetId.startsWith("drive-search")) {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !(e.target as HTMLElement)?.isContentEditable) {
+          const el = (document.getElementById("drive-search") ?? document.getElementById("drive-search-mobile")) as HTMLInputElement | null;
+          if (el && !el.disabled) { e.preventDefault(); el.focus(); }
+        }
+      }
+      if (e.key === "Escape" && targetId.startsWith("drive-search") && query) {
+        setQuery("");
+        setHits(null);
+      }
       if (e.key === "Escape" && selectedCount) clearSelection();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [displayed, selectedCount]);
+  }, [displayed, selectedCount, query]);
 
   const pageTitle = trashMode ? "Trash" : searchingMode ? "Search results" : title;
   const pageMeta = trashMode
@@ -465,184 +451,113 @@ export function DriveShell(props: Props) {
     onCrumb(0);
     setQuery("");
     setHits(null);
-    setMenuOpen(false);
   }
 
   function goTrash() {
     onSectionChange("trash");
     setQuery("");
     setHits(null);
-    setMenuOpen(false);
   }
 
-  const toggleSidebar = () =>
-    setCollapsed((c) => {
-      localStorage.setItem("nimbus_sidebar", c ? "expanded" : "collapsed");
-      return !c;
-    });
-  const sidebarToggle = (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-      title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-      className="hidden -ml-1.5 text-muted-foreground hover:text-foreground lg:inline-flex"
-      onClick={toggleSidebar}
-    >
-      <span
-        className={cn(
-          "inline-flex transition-transform duration-300 ease-out motion-reduce:transition-none",
-          collapsed && "rotate-180",
-        )}
-      >
-        <PanelLeftClose />
-      </span>
-    </Button>
-  );
-  const navGroups = [
-    {
-      label: "Files",
-      items: [
-        { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, active: section === "dashboard", run: () => { onSectionChange("dashboard"); setQuery(""); setHits(null); setMenuOpen(false); } },
-        { id: "drive", label: "My Drive", icon: HardDrive, active: section === "drive", run: goDrive },
-        { id: "trash", label: "Trash", icon: Trash2, active: section === "trash", run: goTrash },
-      ],
-    },
-    {
-      label: "Storage",
-      items: [
-        { id: "api", label: "Storage API", icon: KeyRound, active: section === "settings", run: () => { onSectionChange("settings"); setQuery(""); setHits(null); setMenuOpen(false); } },
-        { id: "s3", label: "S3 Buckets", icon: Boxes, active: section === "buckets", run: () => { onSectionChange("buckets"); setQuery(""); setHits(null); setMenuOpen(false); } },
-      ],
-    },
-  ];
+  function goHome() {
+    onSectionChange("dashboard");
+    setQuery("");
+    setHits(null);
+  }
 
-  // Shared sidebar markup: desktop honors collapse (lg-scoped), mobile is always expanded.
-  const renderSidebar = (collapsible: boolean) => {
-    const effCollapsed = collapsible ? effectiveCollapsed : false;
-    return (
-    <>
-      <div className={cn("flex items-center px-1.5 py-1 pr-10", collapsible && effCollapsed && "lg:justify-center lg:pr-1.5")}>
-        <div className={cn(collapsible && effCollapsed && "lg:[&_span]:hidden")}>
-          <BrandMark />
-        </div>
-      </div>
-      {navGroups.map((group) => (
-        <nav key={group.label} className="grid gap-0.5" aria-label={group.label}>
-          <p className={cn(
-            "px-3 pb-1.5 pt-3 font-mono text-[10px] font-medium uppercase tracking-[0.22em] text-muted-foreground/80",
-            collapsible && effCollapsed && "lg:hidden",
-          )}>
-            {group.label}
-          </p>
-          {group.items.map((item) => {
-            const btn = (
-              <button
-                type="button"
-                onClick={item.run}
-                aria-current={item.active ? "page" : undefined}
-                aria-label={item.label}
-                className={cn(
-                  "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors max-lg:min-h-11",
-                  collapsible && effCollapsed && "lg:gap-0 lg:justify-center lg:px-0 lg:py-2.5",
-                  item.active
-                    ? "bg-primary/15 text-foreground shadow-[inset_0_0_0_1px_oklch(0.72_0.135_222/0.35)] [&_svg]:text-primary"
-                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                )}
-              >
-                <item.icon className="h-4 w-4 shrink-0" />
-                <span className={cn(collapsible && effCollapsed && "lg:hidden")}>{item.label}</span>
-              </button>
-            );
-            // Tooltips only exist for the collapsible desktop rail; skip the
-            // extra Radix mounts entirely on mobile.
-            if (!collapsible) return <div key={item.id}>{btn}</div>;
-            return (
-              <Tooltip key={item.id}>
-                <TooltipTrigger asChild>{btn}</TooltipTrigger>
-                {effCollapsed && <TooltipContent side="right">{item.label}</TooltipContent>}
-              </Tooltip>
-            );
-          })}
-        </nav>
-      ))}
-      <div className="mt-auto grid gap-2 border-t pt-3">
-        <UserMenu token={token} user={user} onLogout={onLogout} collapsed={collapsible && effCollapsed} />
-      </div>
-    </>
-    );
-  };
-  const sidebarBody = renderSidebar(true);
-  const sidebarMobileBody = renderSidebar(false);
 
   return (
     <TooltipProvider>
-      <div
-        className={cn(
-          "grid min-h-full bg-background transition-[grid-template-columns] duration-200",
-isFileSection
-            ? effectiveCollapsed
-              ? "lg:grid-cols-[72px_minmax(0,1fr)_300px] xl:grid-cols-[72px_minmax(0,1fr)_340px]"
-              : "lg:grid-cols-[72px_minmax(0,1fr)_300px] xl:grid-cols-[260px_minmax(0,1fr)_340px]"
-            : collapsed
-              ? "lg:grid-cols-[72px_minmax(0,1fr)]"
-              : "lg:grid-cols-[260px_minmax(0,1fr)]",
-        )}
-      >
-        {/* Sidebar (desktop) */}
-        <aside
-          aria-label="Sidebar"
-          className={cn(
-            "vault-glass hidden min-w-0 flex-col gap-2 border-r border-primary/10 p-3 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:overflow-y-auto lg:overflow-x-hidden",
-            effectiveCollapsed && isFileSection ? "lg:w-[72px]" : collapsed && "lg:w-[72px]",
-          )}
-        >
-          {sidebarBody}
-        </aside>
-
-        {/* Sidebar (mobile) — shadcn Sheet */}
-        <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
-          <SheetContent side="left" aria-label="Sidebar" className="lg:hidden">
-            {sidebarMobileBody}
-          </SheetContent>
-        </Sheet>
-
-        {/* Main */}
-        <div className="flex min-w-0 flex-col px-4 pb-28 pt-4 sm:px-6 lg:pb-10">
-          <div className="mb-3 flex items-center gap-2 lg:hidden">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={menuOpen ? "Close sidebar" : "Open sidebar"}
-              title={menuOpen ? "Close sidebar" : "Open sidebar"}
-              className="-ml-1.5 text-muted-foreground hover:text-foreground"
-              onClick={() => setMenuOpen((o) => !o)}
+      <div className="flex min-h-dvh flex-col bg-background">
+        {/* Personal OS top bar */}
+        <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur-md">
+          <div className="mx-auto flex h-16 w-full max-w-[1180px] items-center gap-3 px-4 sm:px-6">
+            <button
+              type="button"
+              onClick={goHome}
+              aria-label="Nimbus home"
+              className="shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <span
-                className={cn(
-                  "inline-flex transition-transform duration-300 ease-out motion-reduce:transition-none",
-                  menuOpen && "rotate-180",
+              <BrandMark />
+            </button>
+            {(section === "drive" || section === "trash") && (
+              <div className="relative mx-auto hidden w-full max-w-xl flex-1 md:block">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="drive-search"
+                  placeholder={trashMode ? "Trash isn’t searchable" : "Search Nimbus…"}
+                  value={query}
+                  disabled={trashMode}
+                  onChange={(e) => setQuery(e.target.value)}
+                  className="h-11 rounded-full bg-muted/60 pl-10 pr-14 shadow-none transition-colors focus-visible:bg-card"
+                  aria-label="Search your drive"
+                />
+                {!query && (
+                  <kbd aria-hidden className="pointer-events-none absolute right-3.5 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-md border bg-background/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground xl:flex">
+                    ⌘K
+                  </kbd>
                 )}
-              >
-                <PanelLeftClose />
-              </span>
-            </Button>
-            <BrandMark />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => { setQuery(""); setHits(null); }}
+                    className="absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              <Button disabled={busy || searchingMode || trashMode} onClick={() => fileInput.current?.click()}>
+                <Upload /> <span className="hidden sm:inline">Upload</span>
+              </Button>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  if (e.target.files?.length) onUpload(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <UserMenu token={token} user={user} onLogout={onLogout} />
+            </div>
           </div>
-          <HeaderLeadingContext.Provider value={sidebarToggle}>
+        </header>
+
+        <div className="mx-auto flex w-full max-w-[1180px] flex-1 flex-col px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 sm:px-6">
+          <div key={section} className="animate-in fade-in duration-200">
           {section === "settings" ? (
             <SettingsPage token={token} onDatabaseImported={onDatabaseImported} />
           ) : section === "buckets" ? (
             <S3BucketsPage token={token} />
           ) : section === "dashboard" ? (
-            <DashboardPage token={token} />
+            <HomePage
+              token={token}
+              user={user}
+              onOpenFolder={(n) => {
+                onSectionChange("drive");
+                onNavigate([{ id: "root", name: "My Drive" }, { id: n.id, name: n.name }]);
+                setQuery("");
+                setHits(null);
+              }}
+              onOpenDrive={goDrive}
+              onPreview={setPreview}
+              onUpload={onUpload}
+              onMkdir={onMkdir}
+              onFetch={() => setFetchOpen(true)}
+              onNote={() => setNoteOpen(true)}
+            />
           ) : (
           <>
-          <div className="relative mb-3 lg:hidden">
+          <div className="relative mb-3 md:hidden">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               id="drive-search-mobile"
-              placeholder={trashMode ? "Trash isn’t searchable" : "Search the vault…"}
+              placeholder={trashMode ? "Trash isn’t searchable" : "Search Nimbus…"}
               value={query}
               disabled={trashMode}
               onChange={(e) => setQuery(e.target.value)}
@@ -661,101 +576,6 @@ isFileSection
             )}
           </div>
 
-          <header className="mb-3 hidden flex-wrap items-center gap-2.5 lg:flex">
-            {sidebarToggle}
-            <div className="relative min-w-[240px] max-w-[540px] flex-1">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                id="drive-search"
-                placeholder={trashMode ? "Trash isn’t searchable" : "Search the vault…"}
-                value={query}
-                disabled={trashMode}
-                onChange={(e) => setQuery(e.target.value)}
-                className="h-11 rounded-full bg-muted/50 pl-10 pr-16 shadow-none transition-colors focus-visible:bg-card"
-              />
-              {!query && (
-                <kbd aria-hidden className="pointer-events-none absolute right-3.5 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded-md border bg-background/60 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground 2xl:flex">
-                  ⌘K
-                </kbd>
-              )}
-              {query && (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => {
-                    setQuery("");
-                    setHits(null);
-                  }}
-                  className="absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="inline-flex rounded-full border bg-muted/50 p-0.5" role="group" aria-label="View mode">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label="Grid view"
-                      onClick={() => setView("grid")}
-                      className={cn(
-                        "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors",
-                        view === "grid" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      <LayoutGrid className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">Grid</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>Grid view</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label="List view"
-                      onClick={() => setView("list")}
-                      className={cn(
-                        "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors",
-                        view === "list" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      <ListIcon className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">List</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>List view</TooltipContent>
-                </Tooltip>
-              </div>
-              <Button variant="outline" disabled={busy || searchingMode || trashMode} onClick={onMkdir}>
-                <FolderPlus />
-                <span className="hidden sm:inline">New folder</span>
-              </Button>
-              <Button variant="outline" disabled={busy || searchingMode || trashMode} onClick={() => setNoteOpen(true)}>
-                <StickyNote />
-                <span className="hidden sm:inline">Note</span>
-              </Button>
-              <Button variant="outline" disabled={busy || searchingMode || trashMode} onClick={() => setFetchOpen(true)}>
-                <CloudDownload />
-                <span className="hidden sm:inline">Fetch</span>
-              </Button>
-              <Button disabled={busy || searchingMode || trashMode} onClick={() => fileInput.current?.click()}>
-                <Upload /> Upload
-              </Button>
-              <input
-                ref={fileInput}
-                type="file"
-                multiple
-                hidden
-                onChange={(e) => {
-                  if (e.target.files?.length) onUpload(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-            </div>
-          </header>
 
           {!searchingMode && !trashMode && trail.length > 1 && (
             <nav className="mb-2 flex max-w-full items-center gap-0.5 overflow-x-auto pb-1" aria-label="Breadcrumb">
@@ -795,13 +615,8 @@ isFileSection
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2.5">
             <div>
               <h1 className="font-display text-[clamp(1.9rem,3vw,2.6rem)] font-extrabold leading-none tracking-tight">{pageTitle}</h1>
-              <p className="mt-2 font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
+              <p className="mt-1.5 text-sm text-muted-foreground">
                 {pageMeta}
-                {selectionMode && (
-                  <Badge variant="secondary" className="ml-2">
-                    {selectedCount} picked
-                  </Badge>
-                )}
               </p>
             </div>
             {trashMode && displayed.length > 0 && (
@@ -809,22 +624,49 @@ isFileSection
                 <Trash2 /> Empty trash
               </Button>
             )}
-            {selectionMode && !trashMode && (
-              <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Selection actions">
-                <Button variant="ghost" size="sm" onClick={clearSelection}>
-                  Clear
-                </Button>
-                <Button variant="outline" size="sm" onClick={allFilteredSelected ? clearSelection : selectAllFiltered}>
-                  {allFilteredSelected ? "Deselect all" : "Select all"}
-                </Button>
-                <Button variant="outline" size="sm" disabled={busy} onClick={() => openMove(Array.from(selected))}>
-                  <FolderInput /> Move ({selectedCount})
-                </Button>
-                <Button variant="destructive" size="sm" disabled={busy} onClick={() => onDeleteMany(Array.from(selected))}>
-                  <Trash2 /> Delete ({selectedCount})
-                </Button>
-              </div>
-            )}
+          </div>
+
+          <div className="mb-4 flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-full border bg-muted/60 p-0.5" role="group" aria-label="View mode">
+              <button
+                type="button"
+                aria-label="Grid view"
+                aria-pressed={view === "grid"}
+                onClick={() => setView("grid")}
+                className={cn(
+                  "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors",
+                  view === "grid" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Grid</span>
+              </button>
+              <button
+                type="button"
+                aria-label="List view"
+                aria-pressed={view === "list"}
+                onClick={() => setView("list")}
+                className={cn(
+                  "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors",
+                  view === "list" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <ListIcon className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">List</span>
+              </button>
+            </div>
+            <Button variant="outline" aria-label="New folder" disabled={busy || searchingMode || trashMode} onClick={onMkdir}>
+              <FolderPlus />
+              <span className="hidden sm:inline">New folder</span>
+            </Button>
+            <Button variant="outline" aria-label="Quick note" disabled={busy || searchingMode || trashMode} onClick={() => setNoteOpen(true)}>
+              <StickyNote />
+              <span className="hidden sm:inline">Note</span>
+            </Button>
+            <Button variant="outline" aria-label="Fetch link" disabled={busy || searchingMode || trashMode} onClick={() => setFetchOpen(true)}>
+              <CloudDownload />
+              <span className="hidden sm:inline">Fetch</span>
+            </Button>
           </div>
 
           {error && (
@@ -842,12 +684,12 @@ isFileSection
             {dragOver && !searchingMode && (
               <div className="pointer-events-none absolute inset-0 z-10 grid place-content-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-background/85 text-center backdrop-blur-sm">
                 <CloudUpload className="mx-auto h-7 w-7 text-primary" />
-                <strong className="font-display tracking-tight">Drop files into the vault</strong>
+                <strong className="font-display tracking-tight">Drop files to upload</strong>
               </div>
             )}
             {(busy && items.length === 0 && !searchingMode) ||
             (searching && searchingMode && hits === null) ? (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3" aria-busy="true">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(185px,1fr))] gap-3" aria-busy="true">
                 {Array.from({ length: 8 }).map((_, i) => (
                   <div key={i} className="grid gap-2">
                     <Skeleton className="h-[150px] w-full" />
@@ -861,14 +703,14 @@ isFileSection
                   {searchingMode ? <SearchX className="h-5 w-5" /> : <FolderOpen className="h-5 w-5" />}
                 </span>
                 <h2 className="text-lg font-semibold tracking-tight">
-                  {trashMode ? "Trash is empty" : searchingMode ? (searchError ? "Search unavailable" : "No results") : "The vault shelf is empty"}
+                  {trashMode ? "Trash is empty" : searchingMode ? (searchError ? "Search unavailable" : "No results") : "This folder is empty"}
                 </h2>
                 <p className="text-sm text-muted-foreground">
                   {trashMode
-                    ? "Deleted files and folders rest here until you clear them."
+                    ? "Deleted files and folders stay here until you clear them."
                     : searchingMode
                     ? searchError || `Nothing matched “${query.trim()}”. Try another word?`
-                    : "Upload files, create a folder, or fetch a link — they’ll sleep in Telegram and wake here."}
+                    : "Upload files, create a folder, or fetch a link to get started."}
                 </p>
                 {searchingMode && !trashMode && searchError && (
                   <Button variant="outline" className="w-fit" onClick={() => setSearchAttempt((n) => n + 1)}>
@@ -893,7 +735,7 @@ isFileSection
                 )}
               </Card>
             ) : view === "grid" ? (
-              <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+              <ul className="grid grid-cols-[repeat(auto-fill,minmax(185px,1fr))] gap-3">
                 {displayed.map((n) => (
                   <li key={n.id} className="min-w-0">
                     <DriveCard
@@ -906,13 +748,7 @@ isFileSection
                       selectionMode={selectionMode}
                       subtitle={searchingMode ? locationLabel(pathById.get(n.id) ?? []) : undefined}
                       dragIds={selected.has(n.id) && selectionMode ? Array.from(selected) : [n.id]}
-                      inspected={inspectorId === n.id}
-                      onOpen={() => {
-                        if (window.matchMedia("(min-width: 1024px)").matches && !selectionMode) setInspectorId(n.id);
-                        else openNode(n);
-                      }}
-                      onOpenNow={() => openNode(n)}
-                      onDoubleOpen={() => { if (!selectionMode) openNode(n); }}
+                      onOpen={() => openNode(n)}
                       onToggleSelect={() => toggleSelect(n.id)}
                       onRename={() => onRename(n.id, n.name)}
                       onMove={() => openMove(selected.has(n.id) && selectionMode ? Array.from(selected) : [n.id])}
@@ -933,15 +769,16 @@ isFileSection
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-10">
-                      <Checkbox
-                        checked={allFilteredSelected}
-                        onCheckedChange={() => (allFilteredSelected ? clearSelection() : selectAllFiltered())}
-                        aria-label="Select all"
-                      />
+                      <span className={cn("block transition-opacity", selectionMode ? "opacity-100" : "opacity-0 focus-within:opacity-100 hover:opacity-100")}>
+                        <Checkbox
+                          checked={allFilteredSelected}
+                          onCheckedChange={() => (allFilteredSelected ? clearSelection() : selectAllFiltered())}
+                          aria-label="Select all"
+                        />
+                      </span>
                     </TableHead>
                     <TableHead>Name</TableHead>
                     {searchingMode && <TableHead className="hidden md:table-cell">Location</TableHead>}
-                    <TableHead className="hidden sm:table-cell">Type</TableHead>
                     <TableHead className="hidden md:table-cell">Size</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
@@ -953,8 +790,7 @@ isFileSection
                     return (
                       <TableRow
                         key={n.id}
-                        onClick={() => setInspectorId(n.id)}
-                        className={inspectorId === n.id ? "bg-accent/60 hover:bg-accent/70" : undefined}
+                        className="group"
                         data-state={isSelected ? "selected" : undefined}
                         draggable={!trashMode && !searchingMode}
                         onDragStart={(e) => {
@@ -975,14 +811,16 @@ isFileSection
                         }}
                       >
                         <TableCell>
-                          <Checkbox
-                            checked={isSelected}
-                            onCheckedChange={() => toggleSelect(n.id)}
-                            aria-label={`Select ${n.name}`}
-                          />
+                          <span className={cn("block transition-opacity", selectionMode || isSelected ? "opacity-100" : "opacity-0 focus-within:opacity-100 group-hover:opacity-100")}>
+                            <Checkbox
+                              checked={isSelected}
+                              onCheckedChange={() => toggleSelect(n.id)}
+                              aria-label={`Select ${n.name}`}
+                            />
+                          </span>
                         </TableCell>
                         <TableCell>
-                          <button type="button" onClick={() => openNode(n)} className="flex min-w-0 max-w-[380px] items-center gap-2.5 text-left">
+                          <button type="button" onClick={() => openNode(n)} className="flex min-w-0 max-w-[380px] items-center gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                             <FileThumb
                               token={token}
                               id={n.id}
@@ -1001,12 +839,7 @@ isFileSection
                             {locationLabel(pathById.get(n.id) ?? [])}
                           </TableCell>
                         )}
-                        <TableCell className="hidden sm:table-cell">
-                          <span className="inline-flex items-center gap-1.5 text-muted-foreground capitalize">
-                            <KindIcon kind={kind} />
-                            {n.type === "folder" ? "Folder" : kind}
-                          </span>
-                        </TableCell>
+                        
                         <TableCell className="hidden text-muted-foreground md:table-cell">{n.type === "folder" ? "—" : formatBytes(n.size)}</TableCell>
                         <TableCell>
                           <div className="flex justify-end">
@@ -1084,92 +917,126 @@ isFileSection
           </div>
           </>
           )}
-          </HeaderLeadingContext.Provider>
+          </div>
         </div>
 
-        <div aria-hidden className="pointer-events-none fixed inset-x-0 bottom-[68px] z-30 h-12 bg-gradient-to-t from-background to-transparent lg:hidden" />
-        {isFileSection && (
-          <aside
-            aria-label="Inspector"
-            className="sticky top-0 hidden h-dvh min-w-0 overflow-y-auto border-l bg-card/40 p-4 lg:block"
+        {selectionMode && !trashMode && (
+          <div
+            role="toolbar"
+            aria-label="Selection actions"
+            className="animate-in fade-in slide-in-from-bottom-2 fixed bottom-[92px] left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full bg-foreground p-1.5 text-background shadow-xl duration-200"
           >
-            <InspectorPanel
-              token={token}
-              node={inspectorNode}
-              selectedCount={selectedCount}
-              trashMode={trashMode}
-              onOpen={() => { if (inspectorNode) openNode(inspectorNode); }}
-              onDownload={() => { if (inspectorNode) onDownload(inspectorNode.id); }}
-              onShare={() => { if (inspectorNode) onShare(inspectorNode.id, inspectorNode.name); }}
-              onSendTelegram={() => { if (inspectorNode) onSendTelegram(inspectorNode.id, inspectorNode.name); }}
-              onRename={() => { if (inspectorNode) onRename(inspectorNode.id, inspectorNode.name); }}
-              onMove={() => { if (inspectorNode) openMove(selected.has(inspectorNode.id) && selectionMode ? Array.from(selected) : [inspectorNode.id]); }}
-              onDelete={() => { if (inspectorNode) onDelete(inspectorNode.id); }}
-              onPurge={() => { if (inspectorNode) onPurge(inspectorNode.id); }}
-              onMediaStudio={() => { if (inspectorNode) setMediaNode(inspectorNode); }}
-              onEditVideo={() => { if (inspectorNode) setEditVideoNode(inspectorNode); }}
-              onMoveSelected={() => openMove(Array.from(selected))}
-              onDeleteSelected={() => onDeleteMany(Array.from(selected))}
-              onClear={() => { setInspectorId(null); clearSelection(); }}
-            />
-          </aside>
+            <span className="px-2.5 text-sm font-semibold tabular-nums">{selectedCount} selected</span>
+            <button type="button" onClick={clearSelection} className="rounded-full px-3 py-1.5 text-sm font-medium transition-colors hover:bg-background/15">
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={allFilteredSelected ? clearSelection : selectAllFiltered}
+              className="rounded-full px-3 py-1.5 text-sm font-medium transition-colors hover:bg-background/15"
+            >
+              {allFilteredSelected ? "Deselect all" : "Select all"}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => openMove(Array.from(selected))}
+              className="flex items-center gap-1.5 rounded-full bg-background/15 px-3 py-1.5 text-sm font-semibold transition-colors hover:bg-background/25 disabled:opacity-50"
+            >
+              <FolderInput className="h-4 w-4" /> Move
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDeleteMany(Array.from(selected))}
+              className="flex items-center gap-1.5 rounded-full bg-destructive px-3 py-1.5 text-sm font-semibold text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:opacity-50"
+            >
+              <Trash2 className="h-4 w-4" /> Delete
+            </button>
+          </div>
         )}
 
-        {/* Mobile dock */}
+        <div aria-hidden className="pointer-events-none fixed inset-x-0 bottom-[76px] z-30 h-12 bg-gradient-to-t from-background to-transparent" />
+
+        {/* Personal OS floating dock */}
         <nav
-          aria-label="Quick actions"
+          aria-label="Primary"
           className={cn(
-            "fixed inset-x-3 bottom-3 z-40 grid grid-cols-3 gap-1 rounded-xl border border-primary/20 bg-popover p-1.5 shadow-2xl transition-transform lg:hidden",
-            dockHidden && !dockSheet && "translate-y-[120%]",
+            "fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-card/90 p-1.5 shadow-xl backdrop-blur-md transition-transform duration-200",
+            dockHidden && !dockSheet && "translate-y-[180%]",
           )}
         >
           <button
             type="button"
-            onClick={() => {
-              setDockSheet(null);
-              onSectionChange("drive");
-              onCrumb(0);
-              setQuery("");
-              setHits(null);
-            }}
+            aria-label="Home"
+            aria-current={section === "dashboard" ? "page" : undefined}
+            onClick={() => { setDockSheet(null); goHome(); }}
             className={cn(
-              "grid justify-items-center gap-0.5 rounded-xl px-2 py-2 text-[11px] font-medium",
-              section === "drive" && !dockSheet ? "bg-muted" : "text-muted-foreground",
+              "flex items-center gap-1.5 rounded-full px-3 py-2 text-[13px] font-semibold transition-colors",
+              section === "dashboard" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <HardDrive className="h-4 w-4" />
-            Drive
+            <Home className="h-4.5 w-4.5" />
+            <span className="hidden min-[480px]:inline">Home</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Drive"
+            aria-current={section === "drive" ? "page" : undefined}
+            onClick={() => { setDockSheet(null); goDrive(); }}
+            className={cn(
+              "flex items-center gap-1.5 rounded-full px-3 py-2 text-[13px] font-semibold transition-colors",
+              section === "drive" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <HardDrive className="h-4.5 w-4.5" />
+            <span className="hidden min-[480px]:inline">Drive</span>
           </button>
           <button
             type="button"
             aria-expanded={dockSheet === "create"}
+            aria-label={dockSheet === "create" ? "Close create menu" : "Create or upload"}
             onClick={() => setDockSheet((s) => (s === "create" ? null : "create"))}
             className={cn(
-              "grid justify-items-center gap-0.5 rounded-xl px-2 py-2 text-[11px] font-medium",
-              dockSheet === "create" ? "bg-primary text-primary-foreground" : "bg-primary/10 text-primary",
+              "grid h-10 w-10 place-items-center rounded-full shadow-md transition-all",
+              dockSheet === "create" ? "rotate-90 bg-primary text-primary-foreground" : "bg-primary text-primary-foreground hover:scale-105",
             )}
           >
-            {dockSheet === "create" ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-            Create
+            {dockSheet === "create" ? <X className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
           </button>
           <button
             type="button"
-            aria-expanded={dockSheet === "more"}
-            onClick={() => setDockSheet((s) => (s === "more" ? null : "more"))}
+            aria-label="Trash"
+            aria-current={section === "trash" ? "page" : undefined}
+            onClick={() => { setDockSheet(null); goTrash(); }}
             className={cn(
-              "grid justify-items-center gap-0.5 rounded-xl px-2 py-2 text-[11px] font-medium",
-              section === "trash" || dockSheet === "more" ? "bg-muted" : "text-muted-foreground",
+              "flex items-center gap-1.5 rounded-full px-3 py-2 text-[13px] font-semibold transition-colors",
+              section === "trash" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <Ellipsis className="h-4 w-4" />
-            More
+            <Trash2 className="h-4.5 w-4.5" />
+            <span className="hidden min-[480px]:inline">Trash</span>
+          </button>
+          <button
+            type="button"
+            aria-label="More"
+            aria-expanded={dockSheet === "more"}
+            aria-current={section === "settings" || section === "buckets" ? "page" : undefined}
+            onClick={() => setDockSheet((s) => (s === "more" ? null : "more"))}
+            className={cn(
+              "flex items-center gap-1.5 rounded-full px-3 py-2 text-[13px] font-semibold transition-colors",
+              dockSheet === "more" || section === "settings" || section === "buckets" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Ellipsis className="h-4.5 w-4.5" />
+            <span className="hidden min-[480px]:inline">More</span>
           </button>
         </nav>
 
         {dockSheet && (
-          <div className="fixed inset-0 z-50 lg:hidden">
+          <div className="fixed inset-0 z-50">
             <button type="button" className="absolute inset-0 bg-black/30" aria-label="Close menu" onClick={() => setDockSheet(null)} />
-            <div className="absolute inset-x-3 bottom-[76px] grid gap-1 rounded-2xl border bg-card p-2 shadow-xl" role="menu">
+            <div className="absolute inset-x-3 bottom-[92px] mx-auto grid max-w-[420px] gap-1 rounded-2xl border bg-card p-2 shadow-xl" role="menu">
               {dockSheet === "create" ? (
                 <>
                   {[
@@ -1206,8 +1073,8 @@ isFileSection
                       <LayoutDashboard className="h-4 w-4" />
                     </span>
                     <span className="grid">
-                      <strong className="text-sm">Dashboard</strong>
-                      <small className="text-xs text-muted-foreground">Storage stats</small>
+                      <strong className="text-sm">Home</strong>
+                      <small className="text-xs text-muted-foreground">Your cloud at a glance</small>
                     </span>
                   </button>
                   <button

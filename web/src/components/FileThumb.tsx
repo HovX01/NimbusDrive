@@ -104,14 +104,14 @@ export function FileThumb({
 
   // Midnight tint per kind: the tile glows in its own colour over ink navy.
   const kindTint: Record<PreviewKind, string> = {
-    folder: "bg-amber-400/10 text-amber-300",
-    image: "bg-cyan-400/10 text-cyan-300",
-    video: "bg-violet-400/10 text-violet-300",
-    audio: "bg-teal-400/10 text-teal-300",
-    pdf: "bg-rose-400/10 text-rose-300",
-    text: "bg-sky-400/10 text-sky-300",
-    archive: "bg-orange-400/10 text-orange-300",
-    file: "bg-slate-400/10 text-slate-300",
+    folder: "bg-amber-50 text-amber-600",
+    image: "bg-cyan-50 text-cyan-600",
+    video: "bg-violet-50 text-violet-600",
+    audio: "bg-teal-50 text-teal-600",
+    pdf: "bg-rose-50 text-rose-600",
+    text: "bg-sky-50 text-sky-600",
+    archive: "bg-orange-50 text-orange-600",
+    file: "bg-slate-50 text-slate-500",
   };
 
   return (
@@ -119,7 +119,7 @@ export function FileThumb({
       ref={ref}
       aria-hidden
       className={cn(
-        "relative grid w-full place-items-center overflow-hidden bg-muted/40 text-muted-foreground",
+        "relative grid w-full place-items-center overflow-hidden bg-muted/60 text-muted-foreground",
         compact ? "h-10 w-10 shrink-0 rounded-lg" : "aspect-[16/10] rounded-none",
         showMedia && "bg-zinc-950 text-white",
         !showMedia && kindTint[kind],
@@ -135,15 +135,7 @@ export function FileThumb({
           )}
         </>
       ) : (
-        <>
-          {/* soft moonlight pool behind the glyph */}
-          <span
-            aria-hidden
-            className="absolute h-20 w-20 rounded-full opacity-60"
-            style={{ background: "radial-gradient(closest-side, currentColor, transparent 72%)", opacity: 0.14 }}
-          />
-          <Icon className={cn("relative", compact ? "h-4 w-4" : "h-9 w-9")} strokeWidth={1.5} />
-        </>
+        <Icon className={cn(compact ? "h-4 w-4" : "h-9 w-9")} strokeWidth={1.5} />
       )}
     </div>
   );
