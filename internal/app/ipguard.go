@@ -55,11 +55,19 @@ type IPGuard struct {
 	// Nil disables enrichment; lookups are local and fast.
 	GeoLookup func(ctx context.Context, ip string) (domain.IPGeoInfo, bool)
 	GeoReady  func() bool
+	// BotConfigured reports whether an alert bot (token+chat) is configured
+	// via env; used for status labels and the "bot" destination. Set by main.
+	BotConfigured bool
 
 	mu         sync.Mutex
 	mode       IPGuardMode
 	envMode    IPGuardMode
 	modeFromUI bool
+	// Alert destination (UI override wins over envAlertDest).
+	alertDest       string
+	envAlertDest    string
+	alertDestFromUI bool
+	alertChatID     int64 // effective custom-destination chat ID (UI-saved)
 	// trustedProxies are the only peers whose X-Forwarded-For / X-Real-IP
 	// headers are believed. Nil means "unset" (environment/defaults apply
 	// at resolution time); a non-nil empty slice means trust nobody.
@@ -117,16 +125,41 @@ type IPCheck struct {
 	Reason  string               `json:"reason"`
 }
 
-func NewIPGuard(repo domain.IPGuardRepository, mode IPGuardMode, allowStatic, blockStatic []string, notify func(ctx context.Context, text string) error, notifyChannel string, trustedProxies []string) *IPGuard {
+// Alert destinations for Telegram alerts (Settings → Security).
+const (
+	IPAlertDestStorage = "storage" // Nimbus Storage channel/group (default)
+	IPAlertDestSaved   = "saved"   // Saved Messages of the signed-in account
+	IPAlertDestBot     = "bot"     // configured alert bot chat
+	IPAlertDestCustom  = "custom"  // any group/channel/user by chat ID
+)
+
+func validAlertDest(s string) bool {
+	switch s {
+	case IPAlertDestStorage, IPAlertDestSaved, IPAlertDestBot, IPAlertDestCustom:
+		return true
+	}
+	return false
+}
+
+// NewIPGuard builds the guard. The optional alertDest is the environment
+// fallback destination ("storage" by default in main); UI-saved settings
+// override it via ApplyPersistedSettings.
+func NewIPGuard(repo domain.IPGuardRepository, mode IPGuardMode, allowStatic, blockStatic []string, notify func(ctx context.Context, text string) error, notifyChannel string, trustedProxies []string, alertDest ...string) *IPGuard {
 	switch mode {
 	case IPGuardOff, IPGuardMonitor, IPGuardEnforce:
 	default:
 		mode = IPGuardMonitor
 	}
+	envDest := IPAlertDestSaved
+	if len(alertDest) > 0 && validAlertDest(alertDest[0]) {
+		envDest = alertDest[0]
+	}
 	g := &IPGuard{
 		Repo:          repo,
 		mode:          mode,
 		envMode:       mode,
+		alertDest:     envDest,
+		envAlertDest:  envDest,
 		Notify:        notify,
 		NotifyChannel: notifyChannel,
 		cache:         map[string]ipGuardCacheEntry{},
@@ -165,6 +198,27 @@ func (g *IPGuard) CurrentMode() IPGuardMode {
 	return g.mode
 }
 
+// CurrentAlertDest returns the effective alert destination
+// ("storage"|"saved"|"bot"|"custom", UI override if saved, else env).
+func (g *IPGuard) CurrentAlertDest() string {
+	if g == nil {
+		return IPAlertDestStorage
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.alertDest
+}
+
+// CurrentAlertChatID returns the effective custom-destination chat ID.
+func (g *IPGuard) CurrentAlertChatID() int64 {
+	if g == nil {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.alertChatID
+}
+
 // CurrentTrustedProxies returns the effective trusted-proxy prefixes.
 // Nil means unset (defaults apply); empty means trust nobody. Callers must
 // not mutate the returned slice.
@@ -197,6 +251,15 @@ func (g *IPGuard) ApplyPersistedSettings(settings domain.IPGuardSettings) {
 	} else {
 		g.mode = g.envMode
 		g.modeFromUI = false
+	}
+	if validAlertDest(settings.AlertDest) {
+		g.alertDest = settings.AlertDest
+		g.alertDestFromUI = true
+		g.alertChatID = settings.AlertChatID
+	} else {
+		g.alertDest = g.envAlertDest
+		g.alertDestFromUI = false
+		g.alertChatID = 0
 	}
 	if settings.TrustedSet {
 		g.trustedProxies = ParseTrustedProxies(settings.TrustedProxies) // non-nil even when empty
@@ -712,7 +775,7 @@ func (g *IPGuard) sendFailureAlert(ctx context.Context, ip string, count, status
 // failed calls (e.g. repeated 401s) from one IP.
 func FormatIPGuardFailureAlert(ip string, count, status int, geo domain.IPGeoInfo) string {
 	var b strings.Builder
-	b.WriteString("⚠️ Nimbus IP Guard — repeated failed calls\n\n")
+	b.WriteString("#IPBLOCK ⚠️ Nimbus IP Guard — repeated failed calls\n\n")
 	fmt.Fprintf(&b, "IP: %s\n", ip)
 	fmt.Fprintf(&b, "Failed calls: %d+ (last status %d)\n", count, status)
 	if loc := FormatGeoLocation(geo); loc != "" {
@@ -829,17 +892,26 @@ func (g *IPGuard) Wait() {
 }
 
 // FormatIPGuardAlert builds the Telegram message for a new IP.
+// phnomPenhZone is Asia/Phnom_Penh (ICT, UTC+7, no DST) as a fixed zone so
+// alert timestamps are correct even without system tzdata.
+var phnomPenhZone = time.FixedZone("ICT", 7*60*60)
+
+// FormatPhnomPenhTime formats t in Asia/Phnom_Penh time for alert messages.
+func FormatPhnomPenhTime(t time.Time) string {
+	return t.In(phnomPenhZone).Format("2006-01-02 15:04:05 MST (UTC+7)")
+}
+
 func FormatIPGuardAlert(entry domain.IPGuardEntry, mode IPGuardMode) string {
 	verdict := "allowed for now (monitor mode)"
 	if mode == IPGuardEnforce {
 		verdict = "BLOCKED until you allow it (enforce mode)"
 	}
 	var b strings.Builder
-	b.WriteString("🛡️ Nimbus IP Guard — new IP seen\n\n")
+	b.WriteString("#IPBLOCK 🛡️ Nimbus IP Guard — new IP seen\n\n")
 	fmt.Fprintf(&b, "IP: %s\n", entry.Address)
 	fmt.Fprintf(&b, "Status: %s\n", verdict)
 	if !entry.FirstSeenAt.IsZero() {
-		fmt.Fprintf(&b, "First seen: %s UTC\n", entry.FirstSeenAt.UTC().Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(&b, "First seen: %s\n", FormatPhnomPenhTime(entry.FirstSeenAt))
 	}
 	if entry.LastPath != "" {
 		fmt.Fprintf(&b, "Path: %s\n", entry.LastPath)
@@ -880,6 +952,10 @@ type IPGuardStatus struct {
 	EnvMode              IPGuardMode           `json:"env_mode"`
 	AlertConfigured      bool                  `json:"alert_configured"`
 	AlertChannel         string                `json:"alert_channel,omitempty"`
+	AlertDest            string                `json:"alert_dest"`        // storage|saved|bot|custom
+	AlertDestSource      string                `json:"alert_dest_source"` // "ui" | "environment"
+	AlertChatID          int64                 `json:"alert_chat_id,omitempty"`
+	AlertBotConfigured   bool                  `json:"alert_bot_configured"`
 	CurrentIP            string                `json:"current_ip,omitempty"`
 	EnvAllow             []string              `json:"env_allow"`
 	EnvBlock             []string              `json:"env_block"`
@@ -892,9 +968,31 @@ type IPGuardStatus struct {
 	Entries              []domain.IPGuardEntry `json:"entries"`
 }
 
+// alertChannelLabel names the effective delivery path for display. The
+// sender chain falls back storage → saved, so labels reflect the first hop.
+func alertChannelLabel(dest string, chatID int64, botConfigured bool, fallback string) string {
+	switch dest {
+	case IPAlertDestBot:
+		if botConfigured {
+			return "telegram bot"
+		}
+		return "telegram storage channel"
+	case IPAlertDestCustom:
+		if chatID != 0 {
+			return "telegram custom group"
+		}
+		return "telegram storage channel"
+	case IPAlertDestSaved:
+		return "telegram saved messages"
+	default: // storage
+		return "telegram storage channel"
+	}
+}
+
 func (s *Services) IPGuardStatus(ctx context.Context, currentIP string) (IPGuardStatus, error) {
 	status := IPGuardStatus{
 		Mode: IPGuardOff, ModeSource: "environment", TrustedProxiesSource: "defaults",
+		AlertDest: IPAlertDestStorage, AlertDestSource: "environment",
 		EnvAllow: []string{}, EnvBlock: []string{}, EnvTrustedProxies: []string{},
 		TrustedProxies: []string{}, Entries: []domain.IPGuardEntry{},
 	}
@@ -912,12 +1010,20 @@ func (s *Services) IPGuardStatus(ctx context.Context, currentIP string) (IPGuard
 		status.ModeSource = "environment"
 	}
 	status.EnvTrustedProxies = append(status.EnvTrustedProxies, g.envProxies...)
+	status.AlertDest = g.alertDest
+	if g.alertDestFromUI {
+		status.AlertDestSource = "ui"
+	} else {
+		status.AlertDestSource = "environment"
+	}
+	status.AlertChatID = g.alertChatID
+	status.AlertBotConfigured = g.BotConfigured
 	trusted := g.trustedProxies
 	trustedFromUI := g.trustedFromUI
 	envHasProxies := len(g.envProxies) > 0
 	g.mu.Unlock()
 	status.AlertConfigured = g.Notify != nil
-	status.AlertChannel = g.NotifyChannel
+	status.AlertChannel = alertChannelLabel(status.AlertDest, status.AlertChatID, status.AlertBotConfigured, g.NotifyChannel)
 	status.CurrentIP = currentIP
 	if g.GeoReady != nil {
 		status.GeoReady = g.GeoReady()
@@ -989,6 +1095,8 @@ func ipGuardEntryVisible(e domain.IPGuardEntry) bool {
 // environment values.
 type IPGuardSettingsUpdate struct {
 	Mode           *string   `json:"mode"`
+	AlertDest      *string   `json:"alert_dest"`
+	AlertChatID    *int64    `json:"alert_chat_id"`
 	TrustedProxies *[]string `json:"trusted_proxies"`
 	Reset          bool      `json:"reset"`
 }
@@ -1012,9 +1120,30 @@ func (s *Services) UpdateIPGuardSettings(ctx context.Context, upd IPGuardSetting
 	}
 	if upd.Reset {
 		current.Mode = ""
+		current.AlertDest = ""
+		current.AlertChatID = 0
 		current.TrustedProxies = []string{}
 		current.TrustedSet = false
 	} else {
+		if upd.AlertDest != nil {
+			dest := strings.ToLower(strings.TrimSpace(*upd.AlertDest))
+			switch {
+			case dest == "":
+				// alert_dest:"" explicitly clears the UI override (back to env).
+				current.AlertDest = ""
+				current.AlertChatID = 0
+			case validAlertDest(dest):
+				current.AlertDest = dest
+				if dest != IPAlertDestCustom {
+					current.AlertChatID = 0
+				}
+			default:
+				return domain.IPGuardSettings{}, fmt.Errorf("%w: alert_dest must be storage, saved, bot or custom", domain.ErrValidation)
+			}
+		}
+		if upd.AlertChatID != nil {
+			current.AlertChatID = *upd.AlertChatID
+		}
 		if upd.Mode != nil {
 			if *upd.Mode == "" {
 				// mode:"" explicitly clears the UI override (back to env).
@@ -1042,7 +1171,7 @@ func (s *Services) UpdateIPGuardSettings(ctx context.Context, upd IPGuardSetting
 		return domain.IPGuardSettings{}, err
 	}
 	g.ApplyPersistedSettings(saved)
-	log.Printf("ip guard: ui settings saved (mode=%q trusted_set=%v proxies=%v)", saved.Mode, saved.TrustedSet, saved.TrustedProxies)
+	log.Printf("ip guard: ui settings saved (mode=%q alert_dest=%q alert_chat_id=%d trusted_set=%v proxies=%v)", saved.Mode, saved.AlertDest, saved.AlertChatID, saved.TrustedSet, saved.TrustedProxies)
 	return saved, nil
 }
 
@@ -1168,8 +1297,9 @@ func (s *Services) SendIPGuardTestAlert(ctx context.Context) error {
 	if s.IPGuard == nil {
 		return fmt.Errorf("%w: ip guard is disabled", domain.ErrNotConfigured)
 	}
-	text := "🛡️ Nimbus IP Guard test alert\n\n" +
-		"If you can read this, new-IP alerts will reach your Telegram.\n" +
+	text := "#IPBLOCK 🛡️ Nimbus IP Guard test alert\n" +
+		"Time: " + FormatPhnomPenhTime(time.Now()) + "\n\n" +
+		"If you can read this, new-IP alerts will reach you here.\n" +
 		"Mode and whitelist settings live in Settings → Security."
 	return s.IPGuard.NotifyNow(ctx, text)
 }

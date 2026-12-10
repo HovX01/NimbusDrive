@@ -157,7 +157,8 @@ func TestIPGuardSettingsStoreRoundTrip(t *testing.T) {
 		t.Fatalf("unset settings should be not-found, got %v", err)
 	}
 	saved, err := st.SaveIPGuardSettings(ctx, domain.IPGuardSettings{
-		Mode: "enforce", TrustedProxies: []string{"10.0.0.0/8", "127.0.0.1"}, TrustedSet: true,
+		Mode: "enforce", AlertDest: "custom", AlertChatID: -1001234567890,
+		TrustedProxies: []string{"10.0.0.0/8", "127.0.0.1"}, TrustedSet: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +170,7 @@ func TestIPGuardSettingsStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Mode != "enforce" || !got.TrustedSet || len(got.TrustedProxies) != 2 || got.TrustedProxies[0] != "10.0.0.0/8" {
+	if got.Mode != "enforce" || got.AlertDest != "custom" || got.AlertChatID != -1001234567890 || !got.TrustedSet || len(got.TrustedProxies) != 2 || got.TrustedProxies[0] != "10.0.0.0/8" {
 		t.Fatalf("settings round-trip = %+v", got)
 	}
 	// Explicit empty list (trust nobody) round-trips distinctly from unset.

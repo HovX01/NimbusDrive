@@ -75,12 +75,16 @@ export function IPGuardSettings({ token }: { token: string }) {
   const [manualLabel, setManualLabel] = useState("");
   const [selectedMode, setSelectedMode] = useState<IPGuardStatus["mode"]>("monitor");
   const [trustedText, setTrustedText] = useState("");
+  const [selectedAlertDest, setSelectedAlertDest] = useState<IPGuardStatus["alert_dest"]>("storage");
+  const [alertChatIDText, setAlertChatIDText] = useState("");
 
   async function refresh() {
     const s = await fetchIPGuardSettings(token);
     setStatus(s);
     setSelectedMode(s.mode);
     setTrustedText(s.trusted_proxies.join(", "));
+    setSelectedAlertDest(s.alert_dest);
+    setAlertChatIDText(s.alert_chat_id ? String(s.alert_chat_id) : "");
   }
 
   useEffect(() => {
@@ -119,7 +123,11 @@ export function IPGuardSettings({ token }: { token: string }) {
   }
 
   const settingsDirty =
-    !!status && (selectedMode !== status.mode || trustedText !== status.trusted_proxies.join(", "));
+    !!status &&
+    (selectedMode !== status.mode ||
+      trustedText !== status.trusted_proxies.join(", ") ||
+      selectedAlertDest !== status.alert_dest ||
+      (selectedAlertDest === "custom" && alertChatIDText.trim() !== (status.alert_chat_id ? String(status.alert_chat_id) : "")));
 
   async function onSaveSettings() {
     if (!status) return;
@@ -128,8 +136,16 @@ export function IPGuardSettings({ token }: { token: string }) {
       if (!window.confirm(`Turn on Enforce mode? Only allowed IPs can use the API after this.${own}`)) return;
     }
     const proxies = trustedText.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+    let alertChatID: number | undefined;
+    if (selectedAlertDest === "custom") {
+      alertChatID = Number(alertChatIDText.trim());
+      if (!Number.isSafeInteger(alertChatID) || alertChatID === 0) {
+        setError("Enter a numeric group/chat ID for the custom alert destination (e.g. -1001234567890).");
+        return;
+      }
+    }
     await run("ui-settings", async () => {
-      await saveIPGuardSettings(token, { mode: selectedMode, trusted_proxies: proxies });
+      await saveIPGuardSettings(token, { mode: selectedMode, alert_dest: selectedAlertDest, alert_chat_id: alertChatID, trusted_proxies: proxies });
     }, "IP guard settings saved — applied immediately, no restart needed.");
   }
 
@@ -270,12 +286,64 @@ export function IPGuardSettings({ token }: { token: string }) {
                 Clear the field to trust nobody. Leave it as shown to keep the current list.
               </p>
             </div>
+            <div className="grid gap-2">
+              <span className="flex flex-wrap items-center gap-2">
+                <Label>Alert destination</Label>
+                <Badge variant="secondary">
+                  {status.alert_dest_source === "ui" ? "saved from this UI" : "environment / default"}
+                </Badge>
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    { value: "storage", label: "Storage group (default)" },
+                    { value: "saved", label: "Saved Messages" },
+                    { value: "bot", label: "Bot chat" },
+                    { value: "custom", label: "Custom group" },
+                  ] as const
+                ).map((d) => (
+                  <Button
+                    key={d.value}
+                    size="sm"
+                    variant={selectedAlertDest === d.value ? "default" : "outline"}
+                    disabled={busyId != null || (d.value === "bot" && !status.alert_bot_configured)}
+                    title={d.value === "bot" && !status.alert_bot_configured ? "Set NIMBUS_IP_ALERT_BOT_TOKEN and NIMBUS_IP_ALERT_CHAT_ID in env first" : undefined}
+                    onClick={() => setSelectedAlertDest(d.value)}
+                  >
+                    {selectedAlertDest === d.value && <Check className="mr-1 h-4 w-4" />}
+                    {d.label}
+                  </Button>
+                ))}
+              </div>
+              {selectedAlertDest === "custom" && (
+                <div className="grid gap-1.5">
+                  <Label htmlFor="ip-alert-chat-id">Group/channel chat ID</Label>
+                  <Input
+                    id="ip-alert-chat-id"
+                    value={alertChatIDText}
+                    onChange={(e) => setAlertChatIDText(e.target.value)}
+                    placeholder="-1001234567890 or 1234567890"
+                    className="font-mono text-xs"
+                    disabled={busyId != null}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Any group, channel, or user this Telegram account can see. Bot-style <code>-100…</code> IDs are accepted.
+                    Alerts are tagged <code>#IPBLOCK</code> with Phnom Penh time.
+                  </p>
+                </div>
+              )}
+              {selectedAlertDest === "storage" && (
+                <p className="text-xs text-muted-foreground">
+                  Alerts post as text into the Nimbus Storage channel — the same group your files are stored in. No env config needed.
+                </p>
+              )}
+            </div>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" disabled={busyId != null || !settingsDirty} onClick={() => void onSaveSettings()}>
                 {busyId === "ui-settings" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                 Save settings
               </Button>
-              {(status.mode_source === "ui" || status.trusted_proxies_source === "ui") && (
+              {(status.mode_source === "ui" || status.trusted_proxies_source === "ui" || status.alert_dest_source === "ui") && (
                 <Button size="sm" variant="ghost" disabled={busyId != null} onClick={() => void onResetSettings()}>
                   Reset to environment
                 </Button>

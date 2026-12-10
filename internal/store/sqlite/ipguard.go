@@ -42,6 +42,8 @@ CREATE INDEX IF NOT EXISTS idx_ip_guard_last_seen ON ip_guard_entries(last_seen_
 CREATE TABLE IF NOT EXISTS ip_guard_settings (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   mode TEXT NOT NULL DEFAULT '',
+  alert_dest TEXT NOT NULL DEFAULT '',
+  alert_chat_id INTEGER NOT NULL DEFAULT 0,
   trusted_proxies TEXT NOT NULL DEFAULT '[]',
   trusted_set INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
@@ -50,8 +52,10 @@ CREATE TABLE IF NOT EXISTS ip_guard_settings (
 	if err != nil {
 		return err
 	}
-	// Existing databases: add geo columns (duplicate errors are expected
-	// and ignored, matching migrateColumns).
+	_, _ = s.db.Exec(`ALTER TABLE ip_guard_settings ADD COLUMN alert_dest TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE ip_guard_settings ADD COLUMN alert_chat_id INTEGER NOT NULL DEFAULT 0`)
+	// Existing databases: add geo/outcome columns (duplicate errors are
+	// expected and ignored, matching migrateColumns).
 	for _, col := range []string{"country_code", "country_name", "region", "city", "asn", "asn_org"} {
 		_, _ = s.db.Exec(`ALTER TABLE ip_guard_entries ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`)
 	}
@@ -311,17 +315,18 @@ UPDATE ip_guard_entries SET notified_at = ?, updated_at = ? WHERE id = ?`,
 // GetIPGuardSettings returns the UI-saved settings row, or ErrNotFound
 // when the owner has never saved settings from the UI.
 func (s *Store) GetIPGuardSettings(ctx context.Context) (domain.IPGuardSettings, error) {
-	var mode, proxiesJSON, updated string
+	var mode, alertDest, proxiesJSON, updated string
 	var trustedSet int
-	err := s.db.QueryRowContext(ctx, `SELECT mode, trusted_proxies, trusted_set, updated_at FROM ip_guard_settings WHERE id = 1`).
-		Scan(&mode, &proxiesJSON, &trustedSet, &updated)
+	var alertChatID int64
+	err := s.db.QueryRowContext(ctx, `SELECT mode, alert_dest, alert_chat_id, trusted_proxies, trusted_set, updated_at FROM ip_guard_settings WHERE id = 1`).
+		Scan(&mode, &alertDest, &alertChatID, &proxiesJSON, &trustedSet, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.IPGuardSettings{}, domain.ErrNotFound
 	}
 	if err != nil {
 		return domain.IPGuardSettings{}, err
 	}
-	out := domain.IPGuardSettings{Mode: mode, TrustedSet: trustedSet != 0, TrustedProxies: []string{}}
+	out := domain.IPGuardSettings{Mode: mode, AlertDest: alertDest, AlertChatID: alertChatID, TrustedSet: trustedSet != 0, TrustedProxies: []string{}}
 	if strings.TrimSpace(proxiesJSON) != "" {
 		_ = json.Unmarshal([]byte(proxiesJSON), &out.TrustedProxies)
 	}
@@ -343,11 +348,12 @@ func (s *Store) SaveIPGuardSettings(ctx context.Context, settings domain.IPGuard
 	}
 	now := time.Now().UTC()
 	_, err = s.db.ExecContext(ctx, `
-INSERT INTO ip_guard_settings (id, mode, trusted_proxies, trusted_set, updated_at)
-VALUES (1, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET mode = excluded.mode, trusted_proxies = excluded.trusted_proxies,
+INSERT INTO ip_guard_settings (id, mode, alert_dest, alert_chat_id, trusted_proxies, trusted_set, updated_at)
+VALUES (1, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET mode = excluded.mode, alert_dest = excluded.alert_dest,
+  alert_chat_id = excluded.alert_chat_id, trusted_proxies = excluded.trusted_proxies,
   trusted_set = excluded.trusted_set, updated_at = excluded.updated_at`,
-		settings.Mode, string(body), boolInt(settings.TrustedSet), now.Format(time.RFC3339Nano))
+		settings.Mode, settings.AlertDest, settings.AlertChatID, string(body), boolInt(settings.TrustedSet), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return domain.IPGuardSettings{}, err
 	}

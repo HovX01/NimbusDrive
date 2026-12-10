@@ -597,6 +597,65 @@ func TestIPGuardFailureBurstAlertAndSuccessfulOnlyList(t *testing.T) {
 	}
 }
 
+func TestIPGuardAlertDestUIOverrideAndReset(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeIPGuardRepo()
+	guard := NewIPGuard(repo, IPGuardMonitor, nil, nil, nil, "test", nil, IPAlertDestStorage)
+	svc := &Services{IPGuard: guard}
+	if got := guard.CurrentAlertDest(); got != IPAlertDestStorage {
+		t.Fatalf("env dest = %q, want storage", got)
+	}
+	custom := IPAlertDestCustom
+	chatID := int64(-1001234567890)
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{AlertDest: &custom, AlertChatID: &chatID}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := svc.IPGuardStatus(ctx, "203.0.113.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.AlertDest != IPAlertDestCustom || status.AlertDestSource != "ui" || status.AlertChatID != chatID {
+		t.Fatalf("status dest = %q source=%q chat=%d", status.AlertDest, status.AlertDestSource, status.AlertChatID)
+	}
+	if status.AlertChannel != "telegram custom group" {
+		t.Fatalf("alert channel label = %q", status.AlertChannel)
+	}
+	// Invalid dest rejected.
+	bad := "carrier-pigeon"
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{AlertDest: &bad}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("bad dest err = %v", err)
+	}
+	// Reset clears back to env default (storage).
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{Reset: true}); err != nil {
+		t.Fatal(err)
+	}
+	status, _ = svc.IPGuardStatus(ctx, "203.0.113.1")
+	if status.AlertDest != IPAlertDestStorage || status.AlertDestSource != "environment" || status.AlertChatID != 0 {
+		t.Fatalf("after reset dest = %q source=%q chat=%d", status.AlertDest, status.AlertDestSource, status.AlertChatID)
+	}
+	if status.AlertChannel != "telegram storage channel" {
+		t.Fatalf("channel label after reset = %q", status.AlertChannel)
+	}
+}
+
+func TestIPGuardAlertTagAndPhnomPenhTime(t *testing.T) {
+	entry := domain.IPGuardEntry{
+		Address: "203.0.113.7", Decision: domain.IPGuardPending,
+		FirstSeenAt: time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC),
+	}
+	text := FormatIPGuardAlert(entry, IPGuardMonitor)
+	if !strings.HasPrefix(text, "#IPBLOCK ") {
+		t.Fatalf("alert must start with #IPBLOCK: %q", text[:40])
+	}
+	if !strings.Contains(text, "2026-12-10 10:00:00 ICT (UTC+7)") {
+		t.Fatalf("alert time must be Phnom Penh (UTC+7):\n%s", text)
+	}
+	failText := FormatIPGuardFailureAlert("203.0.113.7", 12, 401, domain.IPGeoInfo{})
+	if !strings.HasPrefix(failText, "#IPBLOCK ") {
+		t.Fatalf("failure alert must start with #IPBLOCK: %q", failText[:40])
+	}
+}
+
 func TestResolveClientIPTrustedProxyRules(t *testing.T) {
 	tests := []struct {
 		name       string

@@ -118,12 +118,17 @@ func IPInNetwork(addr netip.Addr, network string) bool {
 }
 
 // IPGuardSettings are the UI-managed IP guard settings (Settings →
-// Security). Empty Mode and TrustedSet=false mean "no UI override": the
-// environment defaults (NIMBUS_IP_GUARD_MODE / NIMBUS_TRUSTED_PROXIES)
-// apply. An explicitly saved empty TrustedProxies list (TrustedSet=true)
-// means trust nobody's forwarding headers.
+// Security). Empty Mode/AlertDest and TrustedSet=false mean "no UI
+// override": the environment defaults (NIMBUS_IP_GUARD_MODE /
+// NIMBUS_TRUSTED_PROXIES / NIMBUS_IP_ALERT_*) apply. An explicitly saved
+// empty TrustedProxies list (TrustedSet=true) means trust nobody's
+// forwarding headers. AlertDest is "storage" (Nimbus Storage channel),
+// "saved" (Saved Messages), "bot" (configured alert bot), or "custom"
+// (any group/channel/user by AlertChatID, MTProto or Bot-API style).
 type IPGuardSettings struct {
 	Mode           string    `json:"mode,omitempty"`
+	AlertDest      string    `json:"alert_dest,omitempty"`
+	AlertChatID    int64     `json:"alert_chat_id,omitempty"`
 	TrustedProxies []string  `json:"trusted_proxies"`
 	TrustedSet     bool      `json:"trusted_set"`
 	UpdatedAt      time.Time `json:"updated_at"`

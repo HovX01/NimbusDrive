@@ -67,6 +67,92 @@ func (c *Client) SendMessageToStorageChannel(ctx context.Context, text string) e
 	return err
 }
 
+// normalizePeerID accepts Bot-API style ids (negative: -100<channel> for
+// supergroups/channels, -<chat> for basic groups) and returns the bare
+// MTProto id.
+func normalizePeerID(id int64) int64 {
+	if id >= 0 {
+		return id
+	}
+	magnitude := -id
+	// -100 followed by the channel id (at least 10 digits total magnitude).
+	if magnitude >= 100_000_000_000 {
+		return magnitude - 100_000_000_000
+	}
+	return magnitude
+}
+
+// SendMessageToPeerID delivers a text message via MTProto to any chat the
+// signed-in account can see: a channel/megagroup (resolved from dialogs),
+// a basic group, or a user contact. Bot-API style negative ids (-100…)
+// are accepted and normalized.
+func (c *Client) SendMessageToPeerID(ctx context.Context, peerID int64, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return fmt.Errorf("%w: message text is required", domain.ErrValidation)
+	}
+	id := normalizePeerID(peerID)
+	if id == 0 {
+		return fmt.Errorf("%w: chat id is required", domain.ErrValidation)
+	}
+	if ok, err := c.IsAuthorized(ctx); err != nil {
+		return err
+	} else if !ok {
+		return domain.ErrNotAuthenticated
+	}
+	api, err := c.waitAPI(ctx)
+	if err != nil {
+		return err
+	}
+	send := func(peer tg.InputPeerClass) error {
+		_, err := api.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
+			Peer:     peer,
+			Message:  text,
+			RandomID: newRandomID(),
+		})
+		return err
+	}
+	// Channel / megagroup.
+	if ch, err := c.inputChannel(ctx, id); err == nil && ch != nil {
+		return send(&tg.InputPeerChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash})
+	}
+	// Basic group from dialogs.
+	if chatID, found := c.findBasicChat(ctx, api, id); found {
+		return send(&tg.InputPeerChat{ChatID: chatID})
+	}
+	// User contact.
+	user, err := c.resolvePeerUser(ctx, id)
+	if err != nil {
+		return err
+	}
+	return send(&tg.InputPeerUser{UserID: user.ID, AccessHash: user.AccessHash})
+}
+
+func (c *Client) findBasicChat(ctx context.Context, api *tg.Client, id int64) (int64, bool) {
+	dialogs, err := api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
+		OffsetPeer: &tg.InputPeerEmpty{},
+		Limit:      100,
+	})
+	if err != nil {
+		return 0, false
+	}
+	var chats []tg.ChatClass
+	switch d := dialogs.(type) {
+	case *tg.MessagesDialogs:
+		chats = d.Chats
+	case *tg.MessagesDialogsSlice:
+		chats = d.Chats
+	default:
+		return 0, false
+	}
+	for _, chat := range chats {
+		if basic, ok := chat.(*tg.Chat); ok && basic.ID == id {
+			return basic.ID, true
+		}
+	}
+	return 0, false
+}
+
 // SendMessage delivers a text message through the Bot API to a chat
 // (a user id, group, or channel the bot can post to).
 func (b *BotAPIClient) SendMessage(ctx context.Context, chatID, text string) error {
