@@ -40,20 +40,20 @@ export function UserBadge({ token, user, compact = false }: Props) {
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1",
+        "flex min-w-0 items-center gap-2.5 rounded-full px-1 py-1",
         compact && "lg:min-w-0 lg:gap-0 lg:px-0 lg:justify-center",
       )}
     >
+      {!compact && (
+        <div className="grid min-w-0 gap-0.5 text-right">
+          <span className="truncate text-[13px] font-semibold leading-tight tracking-tight">{name}</span>
+          <span className="truncate text-xs leading-tight text-muted-foreground">{handle}</span>
+        </div>
+      )}
       <Avatar className="h-9 w-9 shrink-0 ring-1 ring-border">
         {src && <AvatarImage src={src} alt="" />}
         <AvatarFallback>{initial}</AvatarFallback>
       </Avatar>
-      {!compact && (
-        <div className="grid min-w-0 gap-0.5">
-          <span className="truncate text-[13px] font-semibold tracking-tight">{name}</span>
-          <span className="truncate text-xs text-muted-foreground">{handle}</span>
-        </div>
-      )}
     </div>
   );
 }

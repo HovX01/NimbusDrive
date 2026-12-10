@@ -63,6 +63,60 @@ function providerLabel(provider: SocialProvider) {
   }
 }
 
+/**
+ * Easy-to-view, easy-to-copy credential value: break-all mono text you can
+ * select, a Copy button with Copied feedback, and (for secrets) a Show/Hide
+ * eye toggle masking behind fixed dots. min-h-11 keeps it thumb-friendly.
+ */
+function CredentialField({
+  label,
+  value,
+  copyId,
+  secret = false,
+  copied,
+  onCopy,
+}: {
+  label: string;
+  value: string;
+  copyId: string;
+  secret?: boolean;
+  copied: string | null;
+  onCopy: (text: string, label: string) => void;
+}) {
+  const [shown, setShown] = useState(!secret);
+  const display = secret && !shown ? "••••••••••••••••" : value;
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      <span className="text-sm font-medium leading-none">{label}</span>
+      <div className="flex items-start gap-2">
+        <code className="min-h-11 min-w-0 flex-1 break-all rounded-xl bg-muted/60 px-3.5 py-2.5 font-mono text-[13px] leading-relaxed select-all">
+          {display || "—"}
+        </code>
+        {secret && (
+          <Button
+            variant="outline"
+            className="h-11 shrink-0 px-2.5"
+            aria-label={shown ? `Hide ${label}` : `Show ${label}`}
+            aria-pressed={shown}
+            onClick={() => setShown((v) => !v)}
+          >
+            {shown ? <EyeOff /> : <Eye />}
+          </Button>
+        )}
+        <Button
+          variant="outline"
+          className="h-11 shrink-0"
+          aria-label={`Copy ${label}`}
+          onClick={() => onCopy(value, copyId)}
+        >
+          {copied === copyId ? <Check /> : <Copy />}
+          <span className="hidden sm:inline">{copied === copyId ? "Copied" : "Copy"}</span>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsPage({ token, onDatabaseImported }: Props) {
   const [apiKey, setApiKey] = useState("");
   const [apiBase, setApiBase] = useState("");
@@ -114,7 +168,6 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
   const [s3Busy, setS3Busy] = useState(false);
   const [s3Message, setS3Message] = useState("");
   const [s3Error, setS3Error] = useState("");
-  const [showS3Secret, setShowS3Secret] = useState(false);
   const [credConfirm, setCredConfirm] = useState<{ kind: "rotate" | "delete"; cred: S3Credential } | null>(null);
   const connectorTimeout = useRef<number | null>(null);
 
@@ -540,26 +593,8 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                   <CardDescription>Use these to upload/import through the REST storage API.</CardDescription>
                 </CardHeader>
                 <CardContent className="grid gap-4">
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="s-api-key">API key</Label>
-                    <div className="flex gap-2">
-                      <Input id="s-api-key" readOnly value={apiKey} className="min-w-0 flex-1 font-mono text-xs" />
-                      <Button className="h-11 shrink-0" variant="outline" onClick={() => copy(apiKey, "key")}>
-                        {copied === "key" ? <Check /> : <Copy />}
-                        {copied === "key" ? "Copied" : "Copy"}
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="s-api-base">API base URL</Label>
-                    <div className="flex gap-2">
-                      <Input id="s-api-base" readOnly value={apiBase} className="min-w-0 flex-1 font-mono text-xs" />
-                      <Button className="h-11 shrink-0" variant="outline" onClick={() => copy(apiBase, "base")}>
-                        {copied === "base" ? <Check /> : <Copy />}
-                        {copied === "base" ? "Copied" : "Copy"}
-                      </Button>
-                    </div>
-                  </div>
+                  <CredentialField label="API key" value={apiKey} copyId="key" copied={copied} onCopy={copy} />
+                  <CredentialField label="API base URL" value={apiBase} copyId="base" copied={copied} onCopy={copy} />
                   <p className="text-xs text-muted-foreground">
                     Send header <code className="rounded bg-muted px-1">X-Nimbus-Key</code> on upload/import.
                   </p>
@@ -614,40 +649,15 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                         <AlertDescription>{s3Message}</AlertDescription>
                       </Alert>
                     )}
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="s3-endpoint">Endpoint</Label>
-                      <div className="flex gap-2">
-                        <Input id="s3-endpoint" value={s3.endpoint} readOnly className="min-w-0 flex-1 font-mono text-xs" />
-                        <Button className="h-11 shrink-0" variant="outline" onClick={() => copy(s3.endpoint, "s3-endpoint")} aria-label="Copy endpoint">
-                          {copied === "s3-endpoint" ? <Check /> : <Copy />}
-                        </Button>
-                      </div>
-                    </div>
+                    <CredentialField label="Endpoint" value={s3.endpoint} copyId="s3-endpoint" copied={copied} onCopy={copy} />
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="grid gap-1.5">
                         <Label htmlFor="s3-region">Region</Label>
                         <Input id="s3-region" className="h-11" value={s3Region} onChange={(e) => setS3Region(e.target.value)} />
                       </div>
-                      <div className="grid gap-1.5">
-                        <Label>Access Key ID</Label>
-                        <Input value={s3.accessKey} readOnly className="h-11 font-mono text-xs" />
-                      </div>
+                      <CredentialField label="Access Key ID" value={s3.accessKey} copyId="s3-access" copied={copied} onCopy={copy} />
                     </div>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="s3-secret">Secret Access Key</Label>
-                      <div className="flex gap-2">
-                        <Input id="s3-secret" type={showS3Secret ? "text" : "password"} value={s3.secretKey} readOnly className="min-w-0 flex-1 font-mono text-xs" />
-                        <Button
-                          className="h-11 shrink-0"
-                          variant="outline"
-                          aria-label={showS3Secret ? "Hide secret key" : "Show secret key"}
-                          aria-pressed={showS3Secret}
-                          onClick={() => setShowS3Secret((v) => !v)}
-                        >
-                          {showS3Secret ? <EyeOff /> : <Eye />}
-                        </Button>
-                      </div>
-                    </div>
+                    <CredentialField label="Secret Access Key" value={s3.secretKey} copyId="s3-secret" secret copied={copied} onCopy={copy} />
                     <div className="grid gap-1.5">
                       <Label>rclone config</Label>
                       <Textarea rows={6} value={s3.rclone} readOnly className="h-11 font-mono text-xs" />
@@ -681,9 +691,9 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                               )}
                             </span>
                           </div>
-                          <div className="grid gap-2 sm:grid-cols-2">
-                            <Input value={cred.access_key} readOnly className="h-11 font-mono text-xs" aria-label={`Access key for ${cred.label}`} />
-                            <Input type={showS3Secret ? "text" : "password"} value={cred.secret_key} readOnly className="h-11 font-mono text-xs" aria-label={`Secret key for ${cred.label}`} />
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <CredentialField label="Access Key ID" value={cred.access_key} copyId={`cred-access-${cred.id}`} copied={copied} onCopy={copy} />
+                            <CredentialField label="Secret Access Key" value={cred.secret_key} copyId={`cred-secret-${cred.id}`} secret copied={copied} onCopy={copy} />
                           </div>
                         </div>
                       ))}

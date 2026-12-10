@@ -1,4 +1,4 @@
-import { LogOut, UserRound } from "lucide-react";
+import { LogOut } from "lucide-react";
 import type { User } from "../api";
 import { cn } from "@/lib/utils";
 import { UserBadge } from "./UserBadge";
@@ -23,9 +23,6 @@ type Props = {
  * sidebar is collapsed on large screens; the mobile drawer stays full-width.
  */
 export function UserMenu({ token, user, onLogout, collapsed = false }: Props) {
-  const name = user?.first_name || user?.username || "Account";
-  const handle = user?.username ? `@${user.username}` : user?.phone || "Telegram";
-
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -33,7 +30,7 @@ export function UserMenu({ token, user, onLogout, collapsed = false }: Props) {
           type="button"
           aria-label="Account menu"
           className={cn(
-            "w-full rounded-xl text-left transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "shrink-0 rounded-full text-left transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             collapsed && "lg:grid lg:place-items-center",
           )}
         >
@@ -41,12 +38,8 @@ export function UserMenu({ token, user, onLogout, collapsed = false }: Props) {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" className="w-56">
-        <DropdownMenuLabel className="flex items-center gap-2 font-normal">
-          <UserRound className="h-4 w-4 text-muted-foreground" />
-          <span className="grid min-w-0">
-            <span className="truncate text-sm font-semibold">{name}</span>
-            <span className="truncate text-xs text-muted-foreground">{handle}</span>
-          </span>
+        <DropdownMenuLabel className="font-normal">
+          <UserBadge token={token} user={user} />
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem

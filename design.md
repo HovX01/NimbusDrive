@@ -28,6 +28,23 @@ Kind tints (`FileThumb`): folder amber-50/600, image cyan, video violet,
 audio teal, pdf rose, text sky, archive orange — saturated glyph on a
 pastel pool, never *-300 on white.
 
+## Logo & user chip
+- **Logo**: indigo rounded square (25% radius) with a white cloud
+  (overlapping circles over a pill bar), inline SVG in `BrandMark`
+  (`#5546d8` fill matching `--primary`); `web/public/logo.svg` is the source,
+  `logo.png` (512) / `favicon.png` (192) are generated from it for PWA/manifest.
+- **User chip**: **name first, avatar after** — right-aligned name/handle
+  block, then the avatar flush at the edge (`UserBadge`), inside a pill
+  trigger (`UserMenu`). The account dropdown reuses the same badge.
+
+## Credentials (Settings)
+Every credential value uses `CredentialField`: a labeled, break-all mono
+block (select-all, ≥44px tall, wraps instead of scrolling sideways) with a
+per-field Copy button (Copied feedback; icon-only under `sm` with an
+aria-label) and — for secrets — an Eye/EyeOff toggle masking behind fixed
+dots. Applies to API key/base, S3 endpoint/access/secret, and every
+credential row. Editable fields (Region, backup form) stay real inputs.
+
 ## Type
 - **Manrope** (600–800) — display: greeting, page titles, widget numerals, card titles.
 - **Inter** — UI body, buttons, inputs, tables.
