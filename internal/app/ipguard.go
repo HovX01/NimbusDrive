@@ -197,6 +197,7 @@ var defaultTrustedProxyPrefixes = ParseTrustedProxies([]string{
 	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 	"100.64.0.0/10", // CGNAT / some container & tunnel networks
 	"169.254.0.0/16", "fe80::/10",
+	"fd00::/8", // IPv6 ULA — Docker networks (incl. Coolify proxies) use these
 })
 
 func DefaultTrustedProxyPrefixes() []netip.Prefix {

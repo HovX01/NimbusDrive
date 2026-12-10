@@ -424,6 +424,9 @@ func TestResolveClientIPTrustedProxyRules(t *testing.T) {
 		{name: "x-real-ip fallback via trusted proxy", remoteAddr: "127.0.0.1:1234", headers: map[string]string{"X-Real-IP": "203.0.113.9"}, want: "203.0.113.9"},
 		{name: "custom trusted list narrows defaults", remoteAddr: "172.18.0.5:1234", headers: map[string]string{"X-Forwarded-For": "203.0.113.7"}, trusted: []string{"127.0.0.1"}, want: "172.18.0.5"},
 		{name: "ipv6 direct", remoteAddr: "[2001:db8::1]:443", want: "2001:db8::1"},
+		{name: "coolify-style private proxy 172.19 honored by defaults", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "203.0.113.7"}, want: "203.0.113.7"},
+		{name: "coolify-style private proxy 10.x honored by defaults", remoteAddr: "10.0.2.5:8080", headers: map[string]string{"X-Forwarded-For": "198.51.100.9"}, want: "198.51.100.9"},
+		{name: "ipv6 ULA docker proxy honored by defaults", remoteAddr: "[fd00:dead::2]:8080", headers: map[string]string{"X-Forwarded-For": "203.0.113.7"}, want: "203.0.113.7"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

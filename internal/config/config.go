@@ -99,10 +99,12 @@ func Load() (Config, error) {
 		IPGuardMode:           strings.ToLower(getenv("NIMBUS_IP_GUARD_MODE", "monitor")),
 		IPAllowlist:           splitCSV(os.Getenv("NIMBUS_IP_ALLOWLIST")),
 		IPBlocklist:           splitCSV(os.Getenv("NIMBUS_IP_BLOCKLIST")),
-		TrustedProxies:        splitCSV(firstNonEmptyEnv("NIMBUS_TRUSTED_PROXIES", "TRUSTED_PROXIES", "TRUST_PROXY")),
-		IPAlertBotToken:       firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"),
-		IPAlertChatID:         firstNonEmptyEnv("NIMBUS_IP_ALERT_CHAT_ID", "TELEGRAM_STORAGE_CHAT_ID"),
-		IPAlertBotAPIURL:      strings.TrimRight(firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_API_URL", "TELEGRAM_BOT_API_URL"), "/"),
+		// TRUST_PROXY is deliberately not an alias: some platforms set it to
+		// "1"/"true", which is not an IP list and must not break startup.
+		TrustedProxies:   splitCSV(firstNonEmptyEnv("NIMBUS_TRUSTED_PROXIES", "TRUSTED_PROXIES")),
+		IPAlertBotToken:  firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"),
+		IPAlertChatID:    firstNonEmptyEnv("NIMBUS_IP_ALERT_CHAT_ID", "TELEGRAM_STORAGE_CHAT_ID"),
+		IPAlertBotAPIURL: strings.TrimRight(firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_API_URL", "TELEGRAM_BOT_API_URL"), "/"),
 	}
 	if cfg.IPAlertBotAPIURL == "" {
 		cfg.IPAlertBotAPIURL = "https://api.telegram.org"

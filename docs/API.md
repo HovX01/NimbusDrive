@@ -533,7 +533,7 @@ A pre-import safety copy of the live database is written to `/data/import-backup
 | PATCH | `/api/v1/settings/ip-guard/{id}` | Set allow/block and/or label (JWT) |
 | DELETE | `/api/v1/settings/ip-guard/{id}` | Remove entry — a returning IP is reported again (JWT) |
 
-**IP guard:** new client IPs calling `/api/v1/*` (except public `/share/*`) are stored as `pending` and reported once to the owner's Telegram (Saved Messages, or `NIMBUS_IP_ALERT_*` bot). `NIMBUS_IP_GUARD_MODE=monitor` (default) lets pending IPs keep working until the owner blocks them; `enforce` returns `403 {"error":{"code":"ip_not_allowed"}}` for anything not whitelisted (loopback and `NIMBUS_IP_ALLOWLIST` always pass); blocked IPs get `ip_blocked`. Forwarded headers are honored only from `NIMBUS_TRUSTED_PROXIES` peers (default loopback + private ranges).
+**IP guard:** new client IPs calling `/api/v1/*` (except public `/share/*`) are stored as `pending` and reported once to the owner's Telegram (Saved Messages, or `NIMBUS_IP_ALERT_*` bot). `NIMBUS_IP_GUARD_MODE=monitor` (default) lets pending IPs keep working until the owner blocks them; `enforce` returns `403 {"error":{"code":"ip_not_allowed"}}` for anything not whitelisted (loopback and `NIMBUS_IP_ALLOWLIST` always pass); blocked IPs get `ip_blocked`. Forwarded headers are honored only from `NIMBUS_TRUSTED_PROXIES` peers (default loopback + private ranges, which includes Coolify's private proxy network — leave the variable unset on Coolify; if Settings → Security shows a `172.x`/`10.x` address as your current IP, your list is too narrow).
 
 ---
 
