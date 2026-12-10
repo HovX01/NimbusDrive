@@ -427,6 +427,11 @@ func TestResolveClientIPTrustedProxyRules(t *testing.T) {
 		{name: "coolify-style private proxy 172.19 honored by defaults", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "203.0.113.7"}, want: "203.0.113.7"},
 		{name: "coolify-style private proxy 10.x honored by defaults", remoteAddr: "10.0.2.5:8080", headers: map[string]string{"X-Forwarded-For": "198.51.100.9"}, want: "198.51.100.9"},
 		{name: "ipv6 ULA docker proxy honored by defaults", remoteAddr: "[fd00:dead::2]:8080", headers: map[string]string{"X-Forwarded-For": "203.0.113.7"}, want: "203.0.113.7"},
+		{name: "cloudflare edge hop skipped to real client", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "203.0.113.7, 172.70.189.19"}, want: "203.0.113.7"},
+		{name: "cloudflare tunnel cf-connecting-ip fallback", remoteAddr: "172.20.0.3:8080", headers: map[string]string{"CF-Connecting-IP": "198.51.100.4"}, want: "198.51.100.4"},
+		{name: "cf chain ending at edge uses cf-connecting-ip", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "172.69.165.5", "CF-Connecting-IP": "198.51.100.4"}, want: "198.51.100.4"},
+		{name: "direct peer cannot spoof cf-connecting-ip", remoteAddr: "203.0.113.7:1234", headers: map[string]string{"CF-Connecting-IP": "192.0.2.55"}, want: "203.0.113.7"},
+		{name: "attacker behind proxy cannot spoof cf-connecting-ip", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "192.0.2.55, 198.51.100.77", "CF-Connecting-IP": "192.0.2.55"}, want: "198.51.100.77"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

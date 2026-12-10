@@ -188,17 +188,41 @@ func (g *IPGuard) ApplyPersistedSettings(settings domain.IPGuardSettings) {
 
 // --- trusted proxies / real client IP ---
 
+// cloudflarePrefixes are Cloudflare's published edge ranges
+// (https://www.cloudflare.com/ips/). They are part of the default trusted
+// proxies so the X-Forwarded-For walk can skip Cloudflare edge hops —
+// otherwise traffic arriving via Cloudflare (172.64.0.0/13 etc.) in front of
+// a Coolify/Caddy private proxy resolves to the edge IP instead of the real
+// client. Remove them in Settings → Security if you do not front this
+// server with Cloudflare.
+var cloudflarePrefixes = ParseTrustedProxies([]string{
+	"103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+	"104.16.0.0/13", "104.24.0.0/14", "108.162.192.0/18",
+	"131.0.72.0/22", "141.101.64.0/18", "162.158.0.0/15",
+	"172.64.0.0/13", "173.245.48.0/20", "188.114.96.0/20",
+	"190.93.240.0/20", "197.234.240.0/22", "198.41.128.0/17",
+	"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
+	"2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+})
+
+func isCloudflareIP(addr netip.Addr) bool {
+	return isTrustedProxy(addr, cloudflarePrefixes)
+}
+
 // DefaultTrustedProxyPrefixes are trusted when NIMBUS_TRUSTED_PROXIES is
-// unset: loopback plus private/link-local ranges. That covers a reverse
-// proxy on the same host or Docker network (e.g. Caddy) while a direct
-// internet client can never spoof its address with forwarding headers.
-var defaultTrustedProxyPrefixes = ParseTrustedProxies([]string{
+// unset: loopback plus private/link-local ranges (covers a reverse proxy
+// on the same host or Docker network — Caddy, Coolify's proxy on its
+// 172.x private network) plus Cloudflare's edge ranges. A direct internet
+// client can never spoof its address with forwarding headers: untrusted
+// peers are returned as-is, and the chain walk stops at the first
+// untrusted hop.
+var defaultTrustedProxyPrefixes = append(ParseTrustedProxies([]string{
 	"127.0.0.0/8", "::1/128",
 	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 	"100.64.0.0/10", // CGNAT / some container & tunnel networks
 	"169.254.0.0/16", "fe80::/10",
 	"fd00::/8", // IPv6 ULA — Docker networks (incl. Coolify proxies) use these
-})
+}), cloudflarePrefixes...)
 
 func DefaultTrustedProxyPrefixes() []netip.Prefix {
 	return defaultTrustedProxyPrefixes
@@ -246,6 +270,12 @@ func remoteAddrIP(remoteAddr string) (netip.Addr, string, bool) {
 // the leftmost address wins. Direct (untrusted) peers cannot spoof headers.
 // A nil trusted list means "unset" and falls back to the defaults; a
 // non-nil empty list trusts nobody.
+//
+// Cloudflare: when the resolved address is still a Cloudflare edge IP (the
+// chain ends at Cloudflare, e.g. a Tunnel) or no chain was supplied at all,
+// CF-Connecting-IP — set by Cloudflare itself — is used instead. The walk
+// result must actually be a Cloudflare address for this, so a client that
+// connects directly cannot spoof the header past the recursive walk.
 func ResolveClientIP(r *http.Request, trusted []netip.Prefix) string {
 	remote, _, ok := remoteAddrIP(r.RemoteAddr)
 	if !ok {
@@ -263,18 +293,33 @@ func ResolveClientIP(r *http.Request, trusted []netip.Prefix) string {
 			chain = append(chain, addr.Unmap())
 		}
 	}
+	result := remote
+	found := false
 	for i := len(chain) - 1; i >= 0; i-- {
 		if !isTrustedProxy(chain[i], trusted) {
-			return chain[i].String()
+			result = chain[i]
+			found = true
+			break
 		}
 	}
-	if len(chain) > 0 {
-		return chain[0].String()
+	if !found && len(chain) > 0 {
+		result = chain[0]
+		found = true
 	}
-	if addr, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
-		return addr.Unmap().String()
+	if !found {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
+			result = addr.Unmap()
+			found = true
+		}
 	}
-	return remote.String()
+	if isCloudflareIP(result) && isTrustedProxy(result, trusted) || result == remote {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); err == nil {
+			if cf := addr.Unmap(); !isCloudflareIP(cf) {
+				return cf.String()
+			}
+		}
+	}
+	return result.String()
 }
 
 // --- evaluation ---
