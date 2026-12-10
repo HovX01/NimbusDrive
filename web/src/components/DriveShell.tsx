@@ -510,9 +510,6 @@ export function DriveShell(props: Props) {
               </div>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-2">
-              <Button disabled={busy || searchingMode || trashMode} onClick={() => fileInput.current?.click()}>
-                <Upload /> <span className="hidden sm:inline">Upload</span>
-              </Button>
               <input
                 ref={fileInput}
                 type="file"
