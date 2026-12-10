@@ -58,6 +58,9 @@ type Config struct {
 	IPAlertBotToken  string
 	IPAlertChatID    string
 	IPAlertBotAPIURL string
+	// IPAlertToStorageChannel sends MTProto alerts as text into the Nimbus
+	// Storage channel (the file-storage channel) instead of Saved Messages.
+	IPAlertToStorageChannel bool
 	// IP2Geo databases (app.IPGeoService): free DB-IP Lite .geoc/.mmdb files
 	// auto-downloaded into IP2GeoDir. Empty dir = <DATA_DIR>/ip2geo.
 	IP2GeoDir     string
@@ -107,14 +110,15 @@ func Load() (Config, error) {
 		IPBlocklist:           splitCSV(os.Getenv("NIMBUS_IP_BLOCKLIST")),
 		// TRUST_PROXY is deliberately not an alias: some platforms set it to
 		// "1"/"true", which is not an IP list and must not break startup.
-		TrustedProxies:   splitCSV(firstNonEmptyEnv("NIMBUS_TRUSTED_PROXIES", "TRUSTED_PROXIES")),
-		IPAlertBotToken:  firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"),
-		IPAlertChatID:    firstNonEmptyEnv("NIMBUS_IP_ALERT_CHAT_ID", "TELEGRAM_STORAGE_CHAT_ID"),
-		IPAlertBotAPIURL: strings.TrimRight(firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_API_URL", "TELEGRAM_BOT_API_URL"), "/"),
-		IP2GeoDir:        strings.TrimSpace(os.Getenv("NIMBUS_IP2GEO_DIR")),
-		IP2GeoOff:        getenvBool("NIMBUS_IP2GEO_OFF", false),
-		IP2GeoCityURL:    strings.TrimSpace(os.Getenv("NIMBUS_IP2GEO_CITY_URL")),
-		IP2GeoASNURL:     strings.TrimSpace(os.Getenv("NIMBUS_IP2GEO_ASN_URL")),
+		TrustedProxies:          splitCSV(firstNonEmptyEnv("NIMBUS_TRUSTED_PROXIES", "TRUSTED_PROXIES")),
+		IPAlertBotToken:         firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"),
+		IPAlertChatID:           firstNonEmptyEnv("NIMBUS_IP_ALERT_CHAT_ID", "TELEGRAM_STORAGE_CHAT_ID"),
+		IPAlertBotAPIURL:        strings.TrimRight(firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_API_URL", "TELEGRAM_BOT_API_URL"), "/"),
+		IPAlertToStorageChannel: getenvBool("NIMBUS_IP_ALERT_TO_STORAGE_CHANNEL", false),
+		IP2GeoDir:               strings.TrimSpace(os.Getenv("NIMBUS_IP2GEO_DIR")),
+		IP2GeoOff:               getenvBool("NIMBUS_IP2GEO_OFF", false),
+		IP2GeoCityURL:           strings.TrimSpace(os.Getenv("NIMBUS_IP2GEO_CITY_URL")),
+		IP2GeoASNURL:            strings.TrimSpace(os.Getenv("NIMBUS_IP2GEO_ASN_URL")),
 	}
 	if cfg.IPAlertBotAPIURL == "" {
 		cfg.IPAlertBotAPIURL = "https://api.telegram.org"

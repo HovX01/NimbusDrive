@@ -39,6 +39,34 @@ func (c *Client) SendMessageToSelf(ctx context.Context, text string) error {
 	return err
 }
 
+// SendMessageToStorageChannel delivers a text message into the Nimbus
+// Storage channel — the same channel file parts are uploaded to — instead
+// of Saved Messages. Falls back to the caller when unauthorized.
+func (c *Client) SendMessageToStorageChannel(ctx context.Context, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return fmt.Errorf("%w: message text is required", domain.ErrValidation)
+	}
+	channelID, err := c.EnsureStorageChannel(ctx)
+	if err != nil {
+		return err
+	}
+	ch, err := c.inputChannel(ctx, channelID)
+	if err != nil {
+		return err
+	}
+	api, err := c.waitAPI(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = api.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
+		Peer:     &tg.InputPeerChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash},
+		Message:  text,
+		RandomID: newRandomID(),
+	})
+	return err
+}
+
 // SendMessage delivers a text message through the Bot API to a chat
 // (a user id, group, or channel the bot can post to).
 func (b *BotAPIClient) SendMessage(ctx context.Context, chatID, text string) error {
