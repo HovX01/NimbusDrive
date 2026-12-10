@@ -593,7 +593,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                   <CardDescription>Use these to upload/import through the REST storage API.</CardDescription>
                 </CardHeader>
                 <CardContent className="grid gap-4">
-                  <CredentialField label="API key" value={apiKey} copyId="key" copied={copied} onCopy={copy} />
+                  <CredentialField label="API key" value={apiKey} copyId="key" secret copied={copied} onCopy={copy} />
                   <CredentialField label="API base URL" value={apiBase} copyId="base" copied={copied} onCopy={copy} />
                   <p className="text-xs text-muted-foreground">
                     Send header <code className="rounded bg-muted px-1">X-Nimbus-Key</code> on upload/import.

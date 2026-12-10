@@ -1,38 +1,63 @@
 import { useState } from "react";
-import { Fingerprint, KeyRound, Send, Timer } from "lucide-react";
-import { BrandMark } from "./BrandMark";
+import { Check, Fingerprint, KeyRound, Send, Timer } from "lucide-react";
+import { LogoMark } from "./BrandMark";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
+import { CardContent, CardDescription, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Skeleton } from "./ui/skeleton";
 
 function AuthShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="relative grid min-h-full place-items-center overflow-hidden px-4 py-10">
-      {/* Vault door glow — the one drenched moment before you are inside. */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute left-1/2 top-1/2 h-[560px] w-[560px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-70"
-        style={{
-          background:
-            "radial-gradient(closest-side, oklch(0.52 0.19 268 / 0.14), oklch(0.62 0.14 210 / 0.08) 55%, transparent 75%)",
-        }}
-      />
-      <div className="relative w-full max-w-[440px]">
-        <Card className="vault-glass nimbus-card-shadow-lg border-primary/15">
-          <CardHeader className="space-y-4 pb-2">
-            <BrandMark large />
-            {children}
-          </CardHeader>
-        </Card>
-        <p className="mt-4 text-center text-xs leading-relaxed text-muted-foreground">
-          Your files sleep in your own Telegram channels.
-          <br />
-          Nimbus is just the key.
+    <div className="grid min-h-dvh bg-background md:grid-cols-2">
+      {/* Brand panel — indigo hero on mobile, full-height split panel on desktop. */}
+      <aside className="relative overflow-hidden bg-primary px-6 pb-20 pt-10 text-primary-foreground sm:px-10 md:flex md:flex-col md:justify-between md:px-12 md:pb-12 md:pt-12">
+        <div aria-hidden className="absolute -right-24 -top-24 h-72 w-72 rounded-full bg-white/10" />
+        <div aria-hidden className="absolute -bottom-32 -left-16 h-80 w-80 rounded-full bg-white/10" />
+        <LogoMark className="absolute -bottom-8 -right-4 h-56 w-56 text-white/10" />
+        <div className="relative flex items-center gap-2.5">
+          <LogoMark className="h-8 w-8 shrink-0 text-white" />
+          <span className="font-display text-xl font-extrabold tracking-tight">Nimbus</span>
+        </div>
+        <div className="relative mt-8 md:mt-0">
+          <h1 className="font-display text-[28px] font-extrabold leading-[1.05] tracking-tight sm:text-4xl md:text-5xl">
+            Your cloud,
+            <br />
+            at home.
+          </h1>
+          <p className="mt-3 max-w-sm text-[15px] leading-relaxed text-white/80">
+            A personal drive backed by your own Telegram account — always on, private, and yours.
+          </p>
+          <ul className="mt-8 hidden max-w-sm gap-3.5 text-[15px] md:grid">
+            {[
+              "No desktop app needed — open it anywhere",
+              "Your keys stay on your server",
+              "Share, fetch and edit media in the browser",
+            ].map((f) => (
+              <li key={f} className="flex items-center gap-2.5">
+                <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-white/15">
+                  <Check className="h-3.5 w-3.5" />
+                </span>
+                {f}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p className="relative mt-10 hidden text-sm text-white/60 md:block">
+          Private by design — your files live in your own Telegram channels.
         </p>
-      </div>
+      </aside>
+
+      {/* Form panel — bottom sheet on mobile, centered column on desktop. */}
+      <main className="relative -mt-8 flex flex-1 flex-col rounded-t-[2rem] bg-background px-5 pb-10 pt-7 sm:px-8 md:mt-0 md:items-center md:justify-center md:rounded-none md:py-12">
+        <div className="mx-auto w-full max-w-[400px]">
+          <div className="grid gap-4">{children}</div>
+          <p className="mt-8 text-center text-xs leading-relaxed text-muted-foreground md:hidden">
+            Private by design — your files live in your own Telegram channels.
+          </p>
+        </div>
+      </main>
     </div>
   );
 }
@@ -82,7 +107,7 @@ export function AccessKeyScreen(props: AccessProps) {
         <KeyRound className="h-5 w-5" />
       </div>
       <div>
-        <CardTitle className="font-display text-[26px] font-extrabold">Unlock the vault</CardTitle>
+        <CardTitle className="font-display text-[26px] font-extrabold">Welcome back</CardTitle>
         <CardDescription className="mt-2 leading-relaxed">
           For private servers, the key lives in <code className="rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground">data/access.secret</code> on the server.
           <span className="mt-1 block">On mobile, use <code className="whitespace-nowrap rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground">?access=…</code> in the link.</span>
@@ -105,7 +130,7 @@ export function AccessKeyScreen(props: AccessProps) {
           />
         </div>
         <Button disabled={props.busy || !props.value.trim()} onClick={props.onSubmit}>
-          {props.busy ? "Unlocking…" : "Enter the vault"}
+          {props.busy ? "Unlocking…" : "Unlock Nimbus"}
         </Button>
         {props.showPasskey && props.onPasskey && (
           <Button variant="outline" disabled={props.busy} onClick={props.onPasskey}>

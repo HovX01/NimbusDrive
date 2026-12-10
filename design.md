@@ -37,6 +37,14 @@ pastel pool, never *-300 on white.
   block, then the avatar flush at the edge (`UserBadge`), inside a pill
   trigger (`UserMenu`). The account dropdown reuses the same badge.
 
+## Auth screens
+Split brand panel + form: indigo hero panel (white cloud mark, "Your cloud,
+at home.", three checkmarked promises on desktop) beside a centered form
+column; on mobile the panel becomes a hero block and the form rises over it
+as a white rounded sheet (`-mt-8 rounded-t-[2rem]`). Copy is friendly and
+vault-free ("Welcome back", "Unlock Nimbus"). Secrets shown by credential
+fields are masked by default (see below) — including the API key.
+
 ## Credentials (Settings)
 Every credential value uses `CredentialField`: a labeled, break-all mono
 block (select-all, ≥44px tall, wraps instead of scrolling sideways) with a
