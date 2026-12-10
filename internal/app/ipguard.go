@@ -190,11 +190,13 @@ func (g *IPGuard) ApplyPersistedSettings(settings domain.IPGuardSettings) {
 
 // cloudflarePrefixes are Cloudflare's published edge ranges
 // (https://www.cloudflare.com/ips/). They are part of the default trusted
-// proxies so the X-Forwarded-For walk can skip Cloudflare edge hops —
+// proxies, and hops in these ranges are also always skipped during the
+// forwarded-for walk behind an already-trusted peer (isTrustedHop) —
 // otherwise traffic arriving via Cloudflare (172.64.0.0/13 etc.) in front of
 // a Coolify/Caddy private proxy resolves to the edge IP instead of the real
-// client. Remove them in Settings → Security if you do not front this
-// server with Cloudflare.
+// client, even when the configured list is just 172.16.0.0/12. Remove them
+// from the defaults by saving an explicit list in Settings → Security if
+// you do not front this server with Cloudflare.
 var cloudflarePrefixes = ParseTrustedProxies([]string{
 	"103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
 	"104.16.0.0/13", "104.24.0.0/14", "108.162.192.0/18",
@@ -263,13 +265,24 @@ func remoteAddrIP(remoteAddr string) (netip.Addr, string, bool) {
 	return addr.Unmap(), host, true
 }
 
+// isTrustedHop reports whether a chain hop may be skipped during the walk:
+// configured trusted proxies, plus Cloudflare edge IPs. Cloudflare hops are
+// always skippable *behind* an already-trusted peer (see ResolveClientIP),
+// so a narrow list like 172.16.0.0/12 (just the Coolify proxy network) still
+// resolves Cloudflare → Coolify proxy → app traffic to the real client.
+func isTrustedHop(addr netip.Addr, trusted []netip.Prefix) bool {
+	return isTrustedProxy(addr, trusted) || isCloudflareIP(addr)
+}
+
 // ResolveClientIP returns the canonical client IP for a request. Forwarding
 // headers are honored only when the direct peer is a trusted proxy: the
-// X-Forwarded-For chain is walked right-to-left skipping trusted proxies,
-// and the first untrusted address is the client. When every hop is trusted
-// the leftmost address wins. Direct (untrusted) peers cannot spoof headers.
-// A nil trusted list means "unset" and falls back to the defaults; a
-// non-nil empty list trusts nobody.
+// X-Forwarded-For chain is walked right-to-left skipping trusted proxies
+// (and Cloudflare edge hops, which sit in front of the trusted proxy in
+// Cloudflare → reverse-proxy → app setups), and the first untrusted address
+// is the client. When every hop is trusted the leftmost address wins.
+// Direct (untrusted) peers cannot spoof headers — the peer check itself
+// only honors the configured list. A nil trusted list means "unset" and
+// falls back to the defaults; a non-nil empty list trusts nobody.
 //
 // Cloudflare: when the resolved address is still a Cloudflare edge IP (the
 // chain ends at Cloudflare, e.g. a Tunnel) or no chain was supplied at all,
@@ -296,7 +309,7 @@ func ResolveClientIP(r *http.Request, trusted []netip.Prefix) string {
 	result := remote
 	found := false
 	for i := len(chain) - 1; i >= 0; i-- {
-		if !isTrustedProxy(chain[i], trusted) {
+		if !isTrustedHop(chain[i], trusted) {
 			result = chain[i]
 			found = true
 			break
@@ -312,7 +325,7 @@ func ResolveClientIP(r *http.Request, trusted []netip.Prefix) string {
 			found = true
 		}
 	}
-	if isCloudflareIP(result) && isTrustedProxy(result, trusted) || result == remote {
+	if isCloudflareIP(result) || result == remote {
 		if addr, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); err == nil {
 			if cf := addr.Unmap(); !isCloudflareIP(cf) {
 				return cf.String()

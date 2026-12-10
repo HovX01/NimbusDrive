@@ -432,6 +432,10 @@ func TestResolveClientIPTrustedProxyRules(t *testing.T) {
 		{name: "cf chain ending at edge uses cf-connecting-ip", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "172.69.165.5", "CF-Connecting-IP": "198.51.100.4"}, want: "198.51.100.4"},
 		{name: "direct peer cannot spoof cf-connecting-ip", remoteAddr: "203.0.113.7:1234", headers: map[string]string{"CF-Connecting-IP": "192.0.2.55"}, want: "203.0.113.7"},
 		{name: "attacker behind proxy cannot spoof cf-connecting-ip", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "192.0.2.55, 198.51.100.77", "CF-Connecting-IP": "192.0.2.55"}, want: "198.51.100.77"},
+		{name: "only 172/12 configured: cloudflare hop behind proxy still skipped", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "203.0.113.7, 172.70.189.19"}, trusted: []string{"172.16.0.0/12"}, want: "203.0.113.7"},
+		{name: "only 172/12 configured: cf-connecting-ip fallback still applies", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "172.69.165.5", "CF-Connecting-IP": "198.51.100.4"}, trusted: []string{"172.16.0.0/12"}, want: "198.51.100.4"},
+		{name: "only 172/12 configured: appended attacker hop beats spoofed cf header", remoteAddr: "172.19.0.2:8080", headers: map[string]string{"X-Forwarded-For": "192.0.2.55, 198.51.100.77", "CF-Connecting-IP": "192.0.2.55"}, trusted: []string{"172.16.0.0/12"}, want: "198.51.100.77"},
+		{name: "only 172/12 configured: direct cloudflare peer is not a trusted peer", remoteAddr: "172.70.189.19:443", headers: map[string]string{"X-Forwarded-For": "203.0.113.7", "CF-Connecting-IP": "203.0.113.7"}, trusted: []string{"172.16.0.0/12"}, want: "172.70.189.19"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
