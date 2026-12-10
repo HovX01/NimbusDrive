@@ -118,6 +118,23 @@ func main() {
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		log.Printf("ip guard: loading ui settings failed: %v (using environment defaults)", err)
 	}
+	// IP geolocation/ASN from the free ip2geo (DB-IP Lite) databases:
+	// load what's on disk now, download/refresh monthly in the background.
+	if cfg.IP2GeoOff {
+		log.Println("ip2geo: disabled (NIMBUS_IP2GEO_OFF=true)")
+	} else {
+		geoDir := cfg.IP2GeoDir
+		if geoDir == "" {
+			geoDir = filepath.Join(cfg.DataDir, "ip2geo")
+		}
+		geoSvc := app.NewIPGeoService(geoDir, cfg.IP2GeoCityURL, cfg.IP2GeoASNURL)
+		if err := geoSvc.LoadExisting(); err != nil {
+			log.Printf("ip2geo: %v (downloading in background)", err)
+		}
+		svc.IPGuard.GeoLookup = geoSvc.Lookup
+		svc.IPGuard.GeoReady = geoSvc.Ready
+		geoSvc.RefreshAsync(ctx)
+	}
 	switch svc.IPGuard.CurrentMode() {
 	case app.IPGuardOff:
 		log.Println("ip guard disabled (changeable anytime in Settings > Security)")

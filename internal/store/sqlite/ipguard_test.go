@@ -91,6 +91,41 @@ func TestIPGuardStoreLifecycle(t *testing.T) {
 	if len(list) != 1 {
 		t.Fatalf("expected 1 entry left, got %+v", list)
 	}
+	// Geo backfill round-trips and survives re-record.
+	if err := st.UpdateIPGuardGeo(ctx, entry.ID, domain.IPGeoInfo{
+		CountryCode: "US", CountryName: "United States", Region: "California",
+		City: "Mountain View", ASN: "AS15169", ASNOrg: "Google LLC",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	geoEntry, _, err := st.RecordIPSeen(ctx, domain.IPGuardEntry{Address: "203.0.113.7", LastSeenAt: now.Add(3 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if geoEntry.City != "Mountain View" || geoEntry.ASN != "AS15169" || geoEntry.CountryCode != "US" {
+		t.Fatalf("geo lost on re-record: %+v", geoEntry)
+	}
+	if err := st.UpdateIPGuardGeo(ctx, "missing", domain.IPGeoInfo{City: "X"}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("geo update on missing id err = %v", err)
+	}
+	// Manual upsert with geo, then upsert without geo preserves it.
+	manualGeo, err := st.UpsertIPGuardEntry(ctx, domain.IPGuardEntry{
+		Address: "198.51.100.20", Decision: domain.IPGuardAllow,
+		City: "Phnom Penh", CountryCode: "KH", CountryName: "Cambodia", ASN: "AS45753",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manualGeo.City != "Phnom Penh" {
+		t.Fatalf("manual geo not stored: %+v", manualGeo)
+	}
+	manualGeo, err = st.UpsertIPGuardEntry(ctx, domain.IPGuardEntry{Address: "198.51.100.20", Decision: domain.IPGuardBlock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manualGeo.City != "Phnom Penh" || manualGeo.ASN != "AS45753" {
+		t.Fatalf("geo not preserved on upsert update: %+v", manualGeo)
+	}
 }
 
 func TestIPGuardSettingsStoreRoundTrip(t *testing.T) {

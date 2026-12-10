@@ -21,9 +21,22 @@ const (
 	IPGuardPending IPGuardDecision = "pending"
 )
 
+// IPGeoInfo is the geolocation/ASN enrichment for a public IP, from the
+// local ip2geo (DB-IP Lite) databases. ASN is formatted like "AS15169".
+type IPGeoInfo struct {
+	CountryCode string `json:"country_code,omitempty"`
+	CountryName string `json:"country_name,omitempty"`
+	Region      string `json:"region,omitempty"`
+	City        string `json:"city,omitempty"`
+	ASN         string `json:"asn,omitempty"`
+	ASNOrg      string `json:"asn_org,omitempty"`
+}
+
 // IPGuardEntry is one known client IP or CIDR network. Address is a
 // canonical single IP (e.g. "203.0.113.7") for auto-detected entries or a
-// masked CIDR (e.g. "192.168.1.0/24") for manually added networks.
+// masked CIDR (e.g. "192.168.1.0/24") for manually added networks. The Geo
+// fields are filled by the lookup provider when available; empty for
+// private/loopback/CIDR addresses or when no database is loaded.
 type IPGuardEntry struct {
 	ID            string          `json:"id"`
 	Address       string          `json:"address"`
@@ -37,6 +50,20 @@ type IPGuardEntry struct {
 	NotifiedAt    *time.Time      `json:"notified_at,omitempty"`
 	CreatedAt     time.Time       `json:"created_at"`
 	UpdatedAt     time.Time       `json:"updated_at"`
+	CountryCode   string          `json:"country_code,omitempty"`
+	CountryName   string          `json:"country_name,omitempty"`
+	Region        string          `json:"region,omitempty"`
+	City          string          `json:"city,omitempty"`
+	ASN           string          `json:"asn,omitempty"`
+	ASNOrg        string          `json:"asn_org,omitempty"`
+}
+
+// Geo returns the entry's geolocation enrichment.
+func (e IPGuardEntry) Geo() IPGeoInfo {
+	return IPGeoInfo{
+		CountryCode: e.CountryCode, CountryName: e.CountryName,
+		Region: e.Region, City: e.City, ASN: e.ASN, ASNOrg: e.ASNOrg,
+	}
 }
 
 // NormalizeIPNetwork validates an IP or CIDR and returns its canonical
@@ -115,4 +142,6 @@ type IPGuardRepository interface {
 	UpdateIPGuardEntry(ctx context.Context, id string, decision IPGuardDecision, label string) (IPGuardEntry, error)
 	DeleteIPGuardEntry(ctx context.Context, id string) error
 	MarkIPGuardNotified(ctx context.Context, id string, at time.Time) error
+	// UpdateIPGuardGeo backfills geolocation/ASN fields for an entry.
+	UpdateIPGuardGeo(ctx context.Context, id string, geo IPGeoInfo) error
 }

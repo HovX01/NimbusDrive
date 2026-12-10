@@ -51,6 +51,10 @@ type IPGuard struct {
 	BlockStatic   []string // normalized IPs/CIDRs from NIMBUS_IP_BLOCKLIST
 	Notify        func(ctx context.Context, text string) error
 	NotifyChannel string // human-readable channel name for status/docs
+	// GeoLookup resolves a public IP to location/ASN (ip2geo databases).
+	// Nil disables enrichment; lookups are local and fast.
+	GeoLookup func(ctx context.Context, ip string) (domain.IPGeoInfo, bool)
+	GeoReady  func() bool
 
 	mu         sync.Mutex
 	mode       IPGuardMode
@@ -431,6 +435,13 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 				check.Reason = "record failed"
 				return check, recErr
 			}
+			// Backfill geo/ASN once for entries predating the databases.
+			if recorded.CountryCode == "" && recorded.ASN == "" {
+				if info, ok := g.lookupGeo(ctx, addr); ok {
+					_ = g.Repo.UpdateIPGuardGeo(ctx, recorded.ID, info)
+					applyGeo(&recorded, info)
+				}
+			}
 			matched = &recorded
 		}
 		check.Entry = matched
@@ -443,10 +454,14 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 		return check, nil
 	}
 	// Brand-new IP: record as pending and alert the owner once.
-	recorded, created, recErr := g.Repo.RecordIPSeen(ctx, domain.IPGuardEntry{
+	newEntry := domain.IPGuardEntry{
 		Address: addr.String(), Decision: domain.IPGuardPending, Label: "Auto-detected",
 		FirstSeenAt: now, LastSeenAt: now, LastPath: path, LastUserAgent: userAgent,
-	})
+	}
+	if info, ok := g.lookupGeo(ctx, addr); ok {
+		applyGeo(&newEntry, info)
+	}
+	recorded, created, recErr := g.Repo.RecordIPSeen(ctx, newEntry)
 	if recErr != nil {
 		check.Allowed = mode != IPGuardEnforce
 		check.Pending = !check.Allowed
@@ -461,6 +476,37 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 		g.maybeNotify(recorded)
 	}
 	return check, nil
+}
+
+// lookupGeo resolves a public IP via the configured provider, if any.
+func (g *IPGuard) lookupGeo(ctx context.Context, addr netip.Addr) (domain.IPGeoInfo, bool) {
+	if g == nil || g.GeoLookup == nil || !isPublicIPAddr(addr) {
+		return domain.IPGeoInfo{}, false
+	}
+	return g.GeoLookup(ctx, addr.String())
+}
+
+func applyGeo(e *domain.IPGuardEntry, info domain.IPGeoInfo) {
+	e.CountryCode = info.CountryCode
+	e.CountryName = info.CountryName
+	e.Region = info.Region
+	e.City = info.City
+	e.ASN = info.ASN
+	e.ASNOrg = info.ASNOrg
+}
+
+// FormatGeoLocation renders "City, Region, Country" from whatever is known.
+func FormatGeoLocation(info domain.IPGeoInfo) string {
+	parts := []string{}
+	for _, p := range []string{info.City, info.Region, info.CountryName} {
+		if p = strings.TrimSpace(p); p != "" && (len(parts) == 0 || parts[len(parts)-1] != p) {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) == 0 && info.CountryCode != "" {
+		return info.CountryCode
+	}
+	return strings.Join(parts, ", ")
 }
 
 func applyDecision(check *IPCheck, decision domain.IPGuardDecision, mode IPGuardMode) {
@@ -617,7 +663,18 @@ func FormatIPGuardAlert(entry domain.IPGuardEntry, mode IPGuardMode) string {
 	if entry.LastUserAgent != "" {
 		fmt.Fprintf(&b, "User-Agent: %s\n", entry.LastUserAgent)
 	}
-	fmt.Fprintf(&b, "Requests so far: %d\n\n", entry.RequestCount)
+	fmt.Fprintf(&b, "Requests so far: %d\n", entry.RequestCount)
+	if loc := FormatGeoLocation(entry.Geo()); loc != "" {
+		fmt.Fprintf(&b, "Location: %s\n", loc)
+	}
+	if entry.ASN != "" {
+		if entry.ASNOrg != "" {
+			fmt.Fprintf(&b, "ASN: %s %s\n", entry.ASN, entry.ASNOrg)
+		} else {
+			fmt.Fprintf(&b, "ASN: %s\n", entry.ASN)
+		}
+	}
+	b.WriteString("\n")
 	b.WriteString("If this is you: open Nimbus → Settings → Security → Allow (keep normal).\n")
 	b.WriteString("If this is not you: open Nimbus → Settings → Security → Block.")
 	return b.String()
@@ -645,6 +702,8 @@ type IPGuardStatus struct {
 	TrustedProxies       []string              `json:"trusted_proxies"`
 	TrustedProxiesSource string                `json:"trusted_proxies_source"` // "ui" | "environment" | "defaults"
 	EnvTrustedProxies    []string              `json:"env_trusted_proxies"`
+	GeoReady             bool                  `json:"geo_ready"`
+	CurrentGeo           *domain.IPGeoInfo     `json:"current_geo,omitempty"`
 	PendingCount         int                   `json:"pending_count"`
 	Entries              []domain.IPGuardEntry `json:"entries"`
 }
@@ -676,6 +735,16 @@ func (s *Services) IPGuardStatus(ctx context.Context, currentIP string) (IPGuard
 	status.AlertConfigured = g.Notify != nil
 	status.AlertChannel = g.NotifyChannel
 	status.CurrentIP = currentIP
+	if g.GeoReady != nil {
+		status.GeoReady = g.GeoReady()
+	} else {
+		status.GeoReady = g.GeoLookup != nil
+	}
+	if addr, err := netip.ParseAddr(strings.TrimSpace(currentIP)); err == nil {
+		if info, ok := g.lookupGeo(ctx, addr.Unmap()); ok {
+			status.CurrentGeo = &info
+		}
+	}
 	status.EnvAllow = append(status.EnvAllow, g.AllowStatic...)
 	status.EnvBlock = append(status.EnvBlock, g.BlockStatic...)
 	switch {
@@ -826,9 +895,15 @@ func (s *Services) CreateIPGuardEntry(ctx context.Context, address string, decis
 	if err != nil {
 		return domain.IPGuardEntry{}, err
 	}
-	entry, err := s.IPGuard.Repo.UpsertIPGuardEntry(ctx, domain.IPGuardEntry{
+	newEntry := domain.IPGuardEntry{
 		Address: normalized, Decision: decision, Label: strings.TrimSpace(label),
-	})
+	}
+	if addr, parseErr := netip.ParseAddr(normalized); parseErr == nil {
+		if info, ok := s.IPGuard.lookupGeo(ctx, addr.Unmap()); ok {
+			applyGeo(&newEntry, info)
+		}
+	}
+	entry, err := s.IPGuard.Repo.UpsertIPGuardEntry(ctx, newEntry)
 	if err != nil {
 		return domain.IPGuardEntry{}, err
 	}

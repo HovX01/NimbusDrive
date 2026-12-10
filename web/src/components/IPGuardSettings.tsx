@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Ban, Check, Loader2, RefreshCw, Send, Shield, Trash2 } from "lucide-react";
+import { Ban, Check, Loader2, MapPin, RefreshCw, Send, Shield, Trash2 } from "lucide-react";
 import {
   allowCurrentIP,
   createIPGuardEntry,
@@ -8,6 +8,7 @@ import {
   saveIPGuardSettings,
   setIPGuardDecision,
   testIPGuardAlert,
+  type IPGeoInfo,
   type IPGuardEntry,
   type IPGuardStatus,
 } from "../api";
@@ -24,6 +25,30 @@ function fmtDateTime(value?: string) {
   if (!value) return "—";
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString();
+}
+
+function fmtGeo(geo?: IPGeoInfo | null): string {
+  if (!geo) return "";
+  const parts = [geo.city, geo.region, geo.country_name].filter(Boolean);
+  const loc = parts.join(", ") || geo.country_code || "";
+  const asn = geo.asn ? `${geo.asn}${geo.asn_org ? ` ${geo.asn_org}` : ""}` : "";
+  return [loc, asn].filter(Boolean).join(" · ");
+}
+
+function isPrivateAddress(address: string): boolean {
+  const v4 = address.split(".");
+  if (v4.length === 4) {
+    const a = Number(v4[0]);
+    const b = Number(v4[1]);
+    if (a === 10 || a === 127) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  const lower = address.toLowerCase();
+  return lower === "::1" || lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb");
 }
 
 function decisionBadge(entry: IPGuardEntry) {
@@ -163,7 +188,11 @@ export function IPGuardSettings({ token }: { token: string }) {
           <div className="grid gap-1 text-sm text-muted-foreground">
             <span>
               Your current IP: <code className="font-mono text-foreground">{status.current_ip ?? "unknown"}</code>
+              {fmtGeo(status.current_geo) && <> — {fmtGeo(status.current_geo)}</>}
             </span>
+            {status.geo_ready && (
+              <span>IP geolocation by DB-IP (CC BY 4.0) via ip2geo — databases update monthly.</span>
+            )}
             {status.env_allow.length > 0 && (
               <span>
                 Always allowed (env <code>NIMBUS_IP_ALLOWLIST</code>): <code className="font-mono">{status.env_allow.join(", ")}</code>
@@ -278,6 +307,15 @@ export function IPGuardSettings({ token }: { token: string }) {
                     {entry.last_path ? ` · ${entry.last_path}` : ""}
                   </small>
                   {entry.last_user_agent && <small className="truncate text-xs text-muted-foreground">{entry.last_user_agent}</small>}
+                  {fmtGeo(entry) ? (
+                    <small className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+                      <MapPin className="h-3 w-3 shrink-0" /> {fmtGeo(entry)}
+                    </small>
+                  ) : (
+                    isPrivateAddress(entry.address) && (
+                      <small className="text-xs text-muted-foreground">Private network</small>
+                    )
+                  )}
                 </span>
                 <span className="flex items-center gap-1.5">
                   {entry.decision !== "allow" && (

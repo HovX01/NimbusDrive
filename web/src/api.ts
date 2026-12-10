@@ -1284,6 +1284,15 @@ export async function fetchAvatarBlob(token: string): Promise<Blob> {
 
 export type IPGuardDecision = "allow" | "block" | "pending";
 
+export type IPGeoInfo = {
+  country_code?: string;
+  country_name?: string;
+  region?: string;
+  city?: string;
+  asn?: string;
+  asn_org?: string;
+};
+
 export type IPGuardEntry = {
   id: string;
   address: string;
@@ -1297,6 +1306,12 @@ export type IPGuardEntry = {
   notified_at?: string;
   created_at: string;
   updated_at: string;
+  country_code?: string;
+  country_name?: string;
+  region?: string;
+  city?: string;
+  asn?: string;
+  asn_org?: string;
 };
 
 export type IPGuardStatus = {
@@ -1311,6 +1326,8 @@ export type IPGuardStatus = {
   trusted_proxies: string[];
   trusted_proxies_source: "ui" | "environment" | "defaults";
   env_trusted_proxies: string[];
+  geo_ready: boolean;
+  current_geo?: IPGeoInfo;
   pending_count: number;
   entries: IPGuardEntry[];
 };

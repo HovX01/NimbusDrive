@@ -58,6 +58,12 @@ type Config struct {
 	IPAlertBotToken  string
 	IPAlertChatID    string
 	IPAlertBotAPIURL string
+	// IP2Geo databases (app.IPGeoService): free DB-IP Lite .geoc/.mmdb files
+	// auto-downloaded into IP2GeoDir. Empty dir = <DATA_DIR>/ip2geo.
+	IP2GeoDir     string
+	IP2GeoOff     bool
+	IP2GeoCityURL string
+	IP2GeoASNURL  string
 }
 
 func Load() (Config, error) {
@@ -105,6 +111,10 @@ func Load() (Config, error) {
 		IPAlertBotToken:  firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"),
 		IPAlertChatID:    firstNonEmptyEnv("NIMBUS_IP_ALERT_CHAT_ID", "TELEGRAM_STORAGE_CHAT_ID"),
 		IPAlertBotAPIURL: strings.TrimRight(firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_API_URL", "TELEGRAM_BOT_API_URL"), "/"),
+		IP2GeoDir:        strings.TrimSpace(os.Getenv("NIMBUS_IP2GEO_DIR")),
+		IP2GeoOff:        getenvBool("NIMBUS_IP2GEO_OFF", false),
+		IP2GeoCityURL:    strings.TrimSpace(os.Getenv("NIMBUS_IP2GEO_CITY_URL")),
+		IP2GeoASNURL:     strings.TrimSpace(os.Getenv("NIMBUS_IP2GEO_ASN_URL")),
 	}
 	if cfg.IPAlertBotAPIURL == "" {
 		cfg.IPAlertBotAPIURL = "https://api.telegram.org"

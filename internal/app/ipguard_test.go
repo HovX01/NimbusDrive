@@ -151,6 +151,24 @@ func (f *fakeIPGuardRepo) DeleteIPGuardEntry(_ context.Context, id string) error
 	return nil
 }
 
+func (f *fakeIPGuardRepo) UpdateIPGuardGeo(_ context.Context, id string, geo domain.IPGeoInfo) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.entries[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	e.CountryCode = geo.CountryCode
+	e.CountryName = geo.CountryName
+	e.Region = geo.Region
+	e.City = geo.City
+	e.ASN = geo.ASN
+	e.ASNOrg = geo.ASNOrg
+	f.entries[id] = e
+	// Keep the by-address view consistent (same struct value).
+	return nil
+}
+
 func (f *fakeIPGuardRepo) MarkIPGuardNotified(_ context.Context, id string, at time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -406,6 +424,65 @@ func TestIPGuardUISettingsOverrideEnvAndReset(t *testing.T) {
 	}
 	if len(status.EnvTrustedProxies) != 1 || status.TrustedProxiesSource != "environment" {
 		t.Fatalf("after reset trusted = %v source=%q env=%v", status.TrustedProxies, status.TrustedProxiesSource, status.EnvTrustedProxies)
+	}
+}
+
+func TestIPGuardGeoLookupStoredBackfilledAndAlerted(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeIPGuardRepo()
+	alerts := &alertRecorder{}
+	calls := 0
+	g := testGuard(IPGuardMonitor, repo, nil, nil, alerts.notify)
+	g.GeoLookup = func(_ context.Context, ip string) (domain.IPGeoInfo, bool) {
+		calls++
+		if ip == "203.0.113.7" {
+			return domain.IPGeoInfo{CountryCode: "US", CountryName: "United States", Region: "California", City: "Mountain View", ASN: "AS15169", ASNOrg: "Google LLC"}, true
+		}
+		return domain.IPGeoInfo{}, false
+	}
+	check, err := g.Evaluate(ctx, "203.0.113.7", "GET /api/v1/files", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check.Entry == nil || check.Entry.City != "Mountain View" || check.Entry.ASN != "AS15169" {
+		t.Fatalf("geo not stored on new entry: %+v", check.Entry)
+	}
+	if len(alerts.texts) != 1 || !strings.Contains(alerts.texts[0], "Mountain View") || !strings.Contains(alerts.texts[0], "AS15169 Google LLC") {
+		t.Fatalf("alert should include location+asn: %v", alerts.texts)
+	}
+	// Private IPs are never looked up.
+	if _, err := g.Evaluate(ctx, "192.168.1.9", "GET /api/v1/files", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("geo lookup calls = %d, want 1 (private skipped)", calls)
+	}
+	// Backfill: entry created before geo existed gets filled on next sighting.
+	repo2 := newFakeIPGuardRepo()
+	g2 := testGuard(IPGuardMonitor, repo2, nil, nil, alerts.notify)
+	if _, _, err := repo2.RecordIPSeen(ctx, domain.IPGuardEntry{Address: "203.0.113.7", Decision: domain.IPGuardPending, LastSeenAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	g2.GeoLookup = g.GeoLookup
+	check, err = g2.Evaluate(ctx, "203.0.113.7", "GET /api/v1/files", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check.Entry == nil || check.Entry.CountryCode != "US" {
+		t.Fatalf("geo backfill failed: %+v", check.Entry)
+	}
+	stored, _ := repo2.GetIPGuardByAddress(ctx, "203.0.113.7")
+	if stored.ASNOrg != "Google LLC" {
+		t.Fatalf("backfilled geo not persisted: %+v", stored)
+	}
+	// Status exposes current-IP geo.
+	svc := &Services{IPGuard: g}
+	status, err := svc.IPGuardStatus(ctx, "203.0.113.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.GeoReady || status.CurrentGeo == nil || status.CurrentGeo.City != "Mountain View" {
+		t.Fatalf("status geo = %+v ready=%v", status.CurrentGeo, status.GeoReady)
 	}
 }
 

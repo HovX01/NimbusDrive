@@ -26,7 +26,13 @@ CREATE TABLE IF NOT EXISTS ip_guard_entries (
   last_user_agent TEXT NOT NULL DEFAULT '',
   notified_at TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  country_code TEXT NOT NULL DEFAULT '',
+  country_name TEXT NOT NULL DEFAULT '',
+  region TEXT NOT NULL DEFAULT '',
+  city TEXT NOT NULL DEFAULT '',
+  asn TEXT NOT NULL DEFAULT '',
+  asn_org TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_ip_guard_decision ON ip_guard_entries(decision);
 CREATE INDEX IF NOT EXISTS idx_ip_guard_last_seen ON ip_guard_entries(last_seen_at DESC);
@@ -38,15 +44,23 @@ CREATE TABLE IF NOT EXISTS ip_guard_settings (
   updated_at TEXT NOT NULL
 );
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	// Existing databases: add geo columns (duplicate errors are expected
+	// and ignored, matching migrateColumns).
+	for _, col := range []string{"country_code", "country_name", "region", "city", "asn", "asn_org"} {
+		_, _ = s.db.Exec(`ALTER TABLE ip_guard_entries ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`)
+	}
+	return nil
 }
 
-const ipGuardCols = `id, address, decision, label, first_seen_at, last_seen_at, request_count, last_path, last_user_agent, notified_at, created_at, updated_at`
+const ipGuardCols = `id, address, decision, label, first_seen_at, last_seen_at, request_count, last_path, last_user_agent, notified_at, created_at, updated_at, country_code, country_name, region, city, asn, asn_org`
 
 func scanIPGuard(row scanner) (domain.IPGuardEntry, error) {
 	var e domain.IPGuardEntry
 	var decision, firstSeen, lastSeen, notified, created, updated sql.NullString
-	if err := row.Scan(&e.ID, &e.Address, &decision, &e.Label, &firstSeen, &lastSeen, &e.RequestCount, &e.LastPath, &e.LastUserAgent, &notified, &created, &updated); err != nil {
+	if err := row.Scan(&e.ID, &e.Address, &decision, &e.Label, &firstSeen, &lastSeen, &e.RequestCount, &e.LastPath, &e.LastUserAgent, &notified, &created, &updated, &e.CountryCode, &e.CountryName, &e.Region, &e.City, &e.ASN, &e.ASNOrg); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.IPGuardEntry{}, domain.ErrNotFound
 		}
@@ -150,12 +164,13 @@ WHERE id = ?`,
 	e.UpdatedAt = now
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO ip_guard_entries (`+ipGuardCols+`)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.Address, string(e.Decision), e.Label,
 		e.FirstSeenAt.UTC().Format(time.RFC3339Nano), nowStr, e.RequestCount,
 		truncateGuardField(e.LastPath, 256), truncateGuardField(e.LastUserAgent, 256),
 		timePtrString(e.NotifiedAt),
-		nowStr, nowStr)
+		nowStr, nowStr,
+		e.CountryCode, e.CountryName, e.Region, e.City, e.ASN, e.ASNOrg)
 	if err != nil {
 		// Lost a race with another insert: report the winner as existing.
 		if existing, getErr := s.GetIPGuardByAddress(ctx, address); getErr == nil {
@@ -176,9 +191,15 @@ func (s *Store) UpsertIPGuardEntry(ctx context.Context, entry domain.IPGuardEntr
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339Nano)
 	if existing, getErr := s.GetIPGuardByAddress(ctx, address); getErr == nil {
+		geo := entry.Geo()
+		if geo.CountryCode == "" && geo.ASN == "" {
+			geo = existing.Geo() // preserve previously looked-up data
+		}
 		_, err := s.db.ExecContext(ctx, `
-UPDATE ip_guard_entries SET decision = ?, label = ?, updated_at = ? WHERE id = ?`,
-			string(entry.Decision), truncateGuardField(entry.Label, 128), nowStr, existing.ID)
+UPDATE ip_guard_entries SET decision = ?, label = ?, updated_at = ?,
+  country_code = ?, country_name = ?, region = ?, city = ?, asn = ?, asn_org = ? WHERE id = ?`,
+			string(entry.Decision), truncateGuardField(entry.Label, 128), nowStr,
+			geo.CountryCode, geo.CountryName, geo.Region, geo.City, geo.ASN, geo.ASNOrg, existing.ID)
 		if err != nil {
 			return domain.IPGuardEntry{}, err
 		}
@@ -198,9 +219,10 @@ UPDATE ip_guard_entries SET decision = ?, label = ?, updated_at = ? WHERE id = ?
 	e.UpdatedAt = now
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO ip_guard_entries (`+ipGuardCols+`)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.Address, string(e.Decision), truncateGuardField(e.Label, 128),
-		nowStr, nowStr, 0, "", "", nil, nowStr, nowStr)
+		nowStr, nowStr, 0, "", "", nil, nowStr, nowStr,
+		e.CountryCode, e.CountryName, e.Region, e.City, e.ASN, e.ASNOrg)
 	if err != nil {
 		return domain.IPGuardEntry{}, err
 	}
@@ -223,6 +245,21 @@ UPDATE ip_guard_entries SET decision = ?, label = ?, updated_at = ? WHERE id = ?
 
 func (s *Store) DeleteIPGuardEntry(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM ip_guard_entries WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateIPGuardGeo(ctx context.Context, id string, geo domain.IPGeoInfo) error {
+	res, err := s.db.ExecContext(ctx, `
+UPDATE ip_guard_entries SET country_code = ?, country_name = ?, region = ?, city = ?, asn = ?, asn_org = ?, updated_at = ? WHERE id = ?`,
+		geo.CountryCode, geo.CountryName, geo.Region, geo.City, geo.ASN, geo.ASNOrg,
+		time.Now().UTC().Format(time.RFC3339Nano), id)
 	if err != nil {
 		return err
 	}
