@@ -50,6 +50,24 @@ func clientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+// alertLoginSuccess reports a successful login to the owner's Telegram
+// (the Settings → Security alert destination) with the resolved client
+// IP. The IP comes from the IP guard middleware stash when present, else
+// the proxy-resolved RemoteAddr (realIPMiddleware rewrites it before any
+// handler runs, so forwarded headers are only honored from trusted
+// proxies). Sending is async in the notifier, so this never delays the
+// login response.
+func (s *Server) alertLoginSuccess(r *http.Request, method string) {
+	if s.svc == nil {
+		return
+	}
+	ip := CurrentIP(r.Context())
+	if ip == "" {
+		ip = clientIP(r)
+	}
+	s.svc.AlertLoginSuccess(method, ip, r.UserAgent())
+}
+
 type credentialVerifyRequest struct {
 	ChallengeID string          `json:"challenge_id"`
 	Credential  json.RawMessage `json:"credential"`
@@ -86,6 +104,7 @@ func (s *Server) passkeyLoginVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.alertLoginSuccess(r, app.LoginMethodPasskey)
 	writeJSON(w, http.StatusOK, map[string]string{"unlock_token": token})
 }
 
@@ -103,6 +122,7 @@ func (s *Server) totpLoginVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.alertLoginSuccess(r, app.LoginMethodTOTP)
 	writeJSON(w, http.StatusOK, map[string]string{"unlock_token": token})
 }
 

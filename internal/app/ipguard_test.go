@@ -638,6 +638,107 @@ func TestIPGuardAlertDestUIOverrideAndReset(t *testing.T) {
 	}
 }
 
+func TestLoginSuccessAlertContentThrottleAndExpiry(t *testing.T) {
+	repo := newFakeIPGuardRepo()
+	alerts := &alertRecorder{}
+	g := testGuard(IPGuardMonitor, repo, nil, nil, alerts.notify)
+	now := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	g.now = func() time.Time { return now }
+	g.GeoLookup = func(_ context.Context, ip string) (domain.IPGeoInfo, bool) {
+		if ip == "203.0.113.7" {
+			return domain.IPGeoInfo{CountryCode: "US", CountryName: "United States", Region: "California", City: "Mountain View", ASN: "AS15169", ASNOrg: "Google LLC"}, true
+		}
+		return domain.IPGeoInfo{}, false
+	}
+
+	g.NotifyLoginSuccess(LoginMethodPasskey, "203.0.113.7", "test-agent")
+	if len(alerts.texts) != 1 {
+		t.Fatalf("alerts = %d, want 1: %v", len(alerts.texts), alerts.texts)
+	}
+	text := alerts.texts[0]
+	for _, want := range []string{"#LOGIN", "Nimbus login success", "Method: Passkey", "IP: 203.0.113.7",
+		"Time: 2026-12-10 10:00:00 ICT (UTC+7)", "Mountain View", "AS15169 Google LLC", "test-agent"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("login alert missing %q:\n%s", want, text)
+		}
+	}
+
+	// Same IP, different method within the throttle window: deduped (one
+	// sign-in often mints a passkey unlock and then a session token).
+	g.NotifyLoginSuccess(LoginMethodSessionResume, "203.0.113.7", "test-agent")
+	if len(alerts.texts) != 1 {
+		t.Fatalf("alerts after throttled repeat = %d, want 1", len(alerts.texts))
+	}
+	// A different IP is a different login: reported.
+	g.NotifyLoginSuccess(LoginMethodTOTP, "198.51.100.9", "test-agent")
+	if len(alerts.texts) != 2 {
+		t.Fatalf("alerts after new ip = %d, want 2", len(alerts.texts))
+	}
+	// After the throttle window the same IP reports again.
+	now = now.Add(ipGuardLoginAlertThrottle + time.Minute)
+	g.NotifyLoginSuccess(LoginMethodSessionResume, "203.0.113.7", "test-agent")
+	if len(alerts.texts) != 3 {
+		t.Fatalf("alerts after throttle expiry = %d, want 3", len(alerts.texts))
+	}
+}
+
+func TestLoginSuccessAlertSkippedForLoopbackOffInvalidAndNoNotifier(t *testing.T) {
+	alerts := &alertRecorder{}
+	g := testGuard(IPGuardMonitor, newFakeIPGuardRepo(), nil, nil, alerts.notify)
+	for _, ip := range []string{"127.0.0.1", "::1", "not-an-ip", "", "203.0.113.7/32"} {
+		g.NotifyLoginSuccess(LoginMethodPasskey, ip, "agent")
+	}
+	if len(alerts.texts) != 0 {
+		t.Fatalf("loopback/invalid login alerts sent: %v", alerts.texts)
+	}
+	// Mode off is the kill switch for login alerts too.
+	off := testGuard(IPGuardOff, newFakeIPGuardRepo(), nil, nil, alerts.notify)
+	off.NotifyLoginSuccess(LoginMethodPasskey, "203.0.113.7", "agent")
+	if len(alerts.texts) != 0 {
+		t.Fatalf("login alert sent while guard off: %v", alerts.texts)
+	}
+	// Nil guard, nil services guard, and a guard without a notifier are
+	// silent no-ops (no panic).
+	var nilGuard *IPGuard
+	nilGuard.NotifyLoginSuccess(LoginMethodPasskey, "203.0.113.7", "agent")
+	(&Services{}).AlertLoginSuccess(LoginMethodPasskey, "203.0.113.7", "agent")
+	testGuard(IPGuardMonitor, newFakeIPGuardRepo(), nil, nil, nil).
+		NotifyLoginSuccess(LoginMethodPasskey, "203.0.113.7", "agent")
+}
+
+func TestLoginSuccessAlertSharesHourlyBudget(t *testing.T) {
+	alerts := &alertRecorder{}
+	g := testGuard(IPGuardMonitor, newFakeIPGuardRepo(), nil, nil, alerts.notify)
+	for i := 0; i < ipGuardAlertLimit+1; i++ {
+		g.NotifyLoginSuccess(LoginMethodSessionResume, fmt.Sprintf("203.0.%d.1", i), "agent")
+	}
+	if len(alerts.texts) != ipGuardAlertLimit {
+		t.Fatalf("login alerts = %d, want shared budget %d", len(alerts.texts), ipGuardAlertLimit)
+	}
+}
+
+func TestFormatLoginSuccessAlert(t *testing.T) {
+	at := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	text := FormatLoginSuccessAlert(LoginMethodTelegramSignIn, "203.0.113.7", domain.IPGeoInfo{}, "", at)
+	if !strings.HasPrefix(text, "#LOGIN ") {
+		t.Fatalf("login alert must start with #LOGIN: %q", text[:40])
+	}
+	for _, want := range []string{"Method: Telegram sign-in", "IP: 203.0.113.7", "2026-12-10 10:00:00 ICT (UTC+7)"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("alert missing %q:\n%s", want, text)
+		}
+	}
+	for _, absent := range []string{"Location:", "ASN:", "User-Agent:"} {
+		if strings.Contains(text, absent) {
+			t.Fatalf("alert with empty geo/ua must omit %q:\n%s", absent, text)
+		}
+	}
+	long := FormatLoginSuccessAlert(LoginMethodPasskey, "203.0.113.7", domain.IPGeoInfo{}, strings.Repeat("a", 300), at)
+	if strings.Contains(long, strings.Repeat("a", 257)) || !strings.Contains(long, strings.Repeat("a", 256)+"…") {
+		t.Fatalf("user agent not truncated to 256 runes:\n%s", long)
+	}
+}
+
 func TestIPGuardAlertTagAndPhnomPenhTime(t *testing.T) {
 	entry := domain.IPGuardEntry{
 		Address: "203.0.113.7", Decision: domain.IPGuardPending,

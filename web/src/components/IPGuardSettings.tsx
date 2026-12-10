@@ -435,7 +435,7 @@ export function IPGuardSettings({ token }: { token: string }) {
                   />
                   <p className="text-xs text-muted-foreground">
                     Any group, channel, or user this Telegram account can see. Bot-style <code>-100…</code> IDs are accepted.
-                    Alerts are tagged <code>#IPBLOCK</code> with Phnom Penh time.
+                    Alerts are tagged <code>#IPBLOCK</code> (new IPs) and <code>#LOGIN</code> (successful logins) with Phnom Penh time.
                   </p>
                 </div>
               )}
@@ -523,6 +523,7 @@ export function IPGuardSettings({ token }: { token: string }) {
         <p className="text-xs text-muted-foreground">
           Listed here: IPs with at least one successful call, plus anything you manually allow/block. IPs that only
           fail (e.g. repeated 401s) are not listed, but bursts of 10+ failures send a Telegram alert.
+          Successful logins also send a <code>#LOGIN</code> Telegram alert with the client IP (once per IP per 5 minutes; loopback excluded).
         </p>
         {!status || status.entries.length === 0 ? (
           <p className="text-sm text-muted-foreground">No successful IPs yet. The first successful API call from a new IP will appear here and be sent to your Telegram.</p>

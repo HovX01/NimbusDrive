@@ -307,6 +307,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.alertLoginSuccess(r, app.LoginMethodTelegramSignIn)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": profile})
 }
 
@@ -316,6 +317,7 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.alertLoginSuccess(r, app.LoginMethodSessionResume)
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": profile})
 }
 

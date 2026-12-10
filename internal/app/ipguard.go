@@ -38,6 +38,12 @@ const (
 	ipGuardCacheTTL   = 30 * time.Second
 	ipGuardAlertLimit = 30 // max Telegram alerts per rolling hour
 	ipGuardRetryAfter = time.Hour
+	// ipGuardLoginAlertThrottle dedupes login alerts per client IP: one
+	// interactive sign-in mints tokens more than once in quick succession
+	// (passkey/TOTP unlock, then session resume; the web app even probes
+	// /auth/resume to validate the access key before resuming for real),
+	// so only the first success within this window is reported.
+	ipGuardLoginAlertThrottle = 5 * time.Minute
 )
 
 // IPGuard evaluates client IPs against the whitelist/blacklist and sends
@@ -78,6 +84,7 @@ type IPGuard struct {
 	cache          map[string]ipGuardCacheEntry
 	alertTimes     []time.Time
 	alertAttempts  map[string]time.Time
+	loginAlerts    map[string]time.Time // last login-success alert per IP
 	outcomes       map[string]ipOutcomeState
 	failures       map[string]*ipFailureState
 	async          bool
@@ -991,6 +998,116 @@ func FormatIPGuardAlert(entry domain.IPGuardEntry, mode IPGuardMode) string {
 	return b.String()
 }
 
+// Login methods reported by NotifyLoginSuccess (human-readable, shown in
+// the Telegram alert). The HTTP handlers pass these on every successful
+// token mint.
+const (
+	LoginMethodTelegramSignIn = "Telegram sign-in"
+	LoginMethodSessionResume  = "Session resume"
+	LoginMethodPasskey        = "Passkey"
+	LoginMethodTOTP           = "TOTP authenticator"
+)
+
+// AlertLoginSuccess reports one successful login from ip to the owner over
+// Telegram (see NotifyLoginSuccess). Nil IP guard is a no-op.
+func (s *Services) AlertLoginSuccess(method, ip, userAgent string) {
+	if s == nil || s.IPGuard == nil {
+		return
+	}
+	s.IPGuard.NotifyLoginSuccess(method, ip, userAgent)
+}
+
+// NotifyLoginSuccess sends the “login success” Telegram alert for a client
+// IP: method, IP, time, geo/ASN and user agent. It fires for every
+// successful login (Telegram sign-in, session resume, passkey/TOTP unlock),
+// unlike the new-IP alert which fires once per IP. Safeguards, mirroring
+// the other alerts: nothing when the guard is disabled (mode off) or no
+// notifier is configured, loopback is never reported, repeats from the
+// same IP within ipGuardLoginAlertThrottle are deduped (one sign-in can
+// mint several tokens in a row), and the shared rolling-hour alert budget
+// applies. Sending is async (15s timeout in the background) so a login
+// response never waits on Telegram.
+func (g *IPGuard) NotifyLoginSuccess(method, ip, userAgent string) {
+	if g == nil || g.Notify == nil || !g.Enabled() {
+		return
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return
+	}
+	ip = addr.String()
+	now := g.now()
+	g.mu.Lock()
+	if g.loginAlerts == nil {
+		g.loginAlerts = map[string]time.Time{}
+	}
+	if last, ok := g.loginAlerts[ip]; ok && now.Sub(last) < ipGuardLoginAlertThrottle {
+		g.mu.Unlock()
+		return
+	}
+	if !g.reserveAlertLocked(now) {
+		g.mu.Unlock()
+		log.Printf("ip guard: login alert budget reached; login from %s not reported", ip)
+		return
+	}
+	g.loginAlerts[ip] = now
+	g.mu.Unlock()
+
+	geo, _ := g.lookupGeo(context.Background(), addr)
+	text := FormatLoginSuccessAlert(method, ip, geo, userAgent, now)
+	send := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := g.Notify(ctx, text); err != nil {
+			log.Printf("ip guard: login-success alert for %s failed: %v", ip, err)
+			return
+		}
+		log.Printf("ip guard: login-success alert sent for %s via %s", ip, method)
+	}
+	if g.async {
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			send()
+		}()
+	} else {
+		send()
+	}
+}
+
+// FormatLoginSuccessAlert builds the Telegram message for a successful
+// login. Tagged #LOGIN so login alerts are searchable separately from the
+// #IPBLOCK new-IP alerts.
+func FormatLoginSuccessAlert(method, ip string, geo domain.IPGeoInfo, userAgent string, at time.Time) string {
+	var b strings.Builder
+	b.WriteString("#LOGIN 🔐 Nimbus login success\n\n")
+	fmt.Fprintf(&b, "Method: %s\n", method)
+	fmt.Fprintf(&b, "IP: %s\n", ip)
+	fmt.Fprintf(&b, "Time: %s\n", FormatPhnomPenhTime(at))
+	if loc := FormatGeoLocation(geo); loc != "" {
+		fmt.Fprintf(&b, "Location: %s\n", loc)
+	}
+	if geo.ASN != "" {
+		if geo.ASNOrg != "" {
+			fmt.Fprintf(&b, "ASN: %s %s\n", geo.ASN, geo.ASNOrg)
+		} else {
+			fmt.Fprintf(&b, "ASN: %s\n", geo.ASN)
+		}
+	}
+	if ua := strings.TrimSpace(userAgent); ua != "" {
+		if runes := []rune(ua); len(runes) > 256 {
+			ua = string(runes[:256]) + "…"
+		}
+		fmt.Fprintf(&b, "User-Agent: %s\n", ua)
+	}
+	b.WriteString("\nIf this was not you, block this IP in Nimbus → Settings → Security and rotate your access key, passkeys, and TOTP secret.")
+	return b.String()
+}
+
 // NotifyNow sends a message immediately (Settings “Send test alert”).
 func (g *IPGuard) NotifyNow(ctx context.Context, text string) error {
 	if g == nil || g.Notify == nil {
@@ -1402,7 +1519,7 @@ func (s *Services) SendIPGuardTestAlert(ctx context.Context) error {
 	}
 	text := "#IPBLOCK 🛡️ Nimbus IP Guard test alert\n" +
 		"Time: " + FormatPhnomPenhTime(time.Now()) + "\n\n" +
-		"If you can read this, new-IP alerts will reach you here.\n" +
+		"If you can read this, new-IP and login alerts will reach you here.\n" +
 		"Mode and whitelist settings live in Settings → Security."
 	return s.IPGuard.NotifyNow(ctx, text)
 }

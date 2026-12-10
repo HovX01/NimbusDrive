@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -23,6 +24,24 @@ type ipGuardTestServer struct {
 	alerts  *[]string
 	mu      *sync.Mutex
 }
+
+// fakeTelegramAuth is a signed-in Telegram account for login handler tests:
+// sign-in accepts code "12345" only.
+type fakeTelegramAuth struct{ authorized bool }
+
+func (f fakeTelegramAuth) SendCode(context.Context, string) (string, error) { return "hash", nil }
+func (f fakeTelegramAuth) SignIn(_ context.Context, _, code, _, _ string) (domain.UserProfile, error) {
+	if code != "12345" {
+		return domain.UserProfile{}, domain.ErrUnauthorized
+	}
+	return domain.UserProfile{TelegramID: 42, Username: "vault"}, nil
+}
+func (f fakeTelegramAuth) CurrentUser(context.Context) (domain.UserProfile, error) {
+	return domain.UserProfile{TelegramID: 42, Username: "vault"}, nil
+}
+func (f fakeTelegramAuth) DownloadAvatar(context.Context, io.Writer) error { return nil }
+func (f fakeTelegramAuth) Logout(context.Context) error                    { return nil }
+func (f fakeTelegramAuth) IsAuthorized(context.Context) (bool, error)      { return f.authorized, nil }
 
 func newIPGuardTestServer(t *testing.T, mode app.IPGuardMode, allow, block []string) ipGuardTestServer {
 	t.Helper()
@@ -46,7 +65,12 @@ func newIPGuardTestServer(t *testing.T, mode app.IPGuardMode, allow, block []str
 		guard.Wait()
 		_ = st.Close()
 	})
-	svc := &app.Services{IPGuard: guard}
+	svc := &app.Services{
+		IPGuard:   guard,
+		Nodes:     st,
+		JWTSecret: []byte("test-jwt-secret-for-login-alerts"),
+		JWTTTL:    time.Hour,
+	}
 	srv := New(svc, nil, "", "", true, "", "")
 	return ipGuardTestServer{server: srv, handler: srv.Router(), guard: guard, svc: svc, alerts: &alerts, mu: &mu}
 }
@@ -195,5 +219,96 @@ func TestIPGuardAppliesScope(t *testing.T) {
 		if got := ipGuardApplies(r); got != tc.want {
 			t.Errorf("%s %s: applies=%v want %v", tc.method, tc.path, got, tc.want)
 		}
+	}
+}
+
+func TestLoginSuccessAlertsTelegramWithIP(t *testing.T) {
+	ts := newIPGuardTestServer(t, app.IPGuardMonitor, nil, nil)
+	ts.svc.TG = fakeTelegramAuth{authorized: true}
+
+	doLogin := func(method, path, remoteAddr, body string) *httptest.ResponseRecorder {
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		r := httptest.NewRequest(method, path, reader)
+		r.RemoteAddr = remoteAddr
+		r.Header.Set("User-Agent", "login-test-agent")
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		ts.handler.ServeHTTP(rec, r)
+		ts.guard.Wait() // drain async new-IP + login alert goroutines
+		return rec
+	}
+	loginAlerts := func() []string {
+		ts.mu.Lock()
+		defer ts.mu.Unlock()
+		out := []string{}
+		for _, text := range *ts.alerts {
+			if strings.HasPrefix(text, "#LOGIN") {
+				out = append(out, text)
+			}
+		}
+		return out
+	}
+
+	// Session resume from a new IP: the existing once-per-IP #IPBLOCK
+	// alert plus the new #LOGIN alert carrying the client IP.
+	rec := doLogin("POST", "/api/v1/auth/resume", "203.0.113.7:1234", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resume = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := ts.alertCount(); got != 2 {
+		t.Fatalf("alerts after first resume = %d, want 2 (new-ip + login)", got)
+	}
+	logins := loginAlerts()
+	if len(logins) != 1 || !strings.Contains(logins[0], "IP: 203.0.113.7") ||
+		!strings.Contains(logins[0], "Method: Session resume") || !strings.Contains(logins[0], "login-test-agent") {
+		t.Fatalf("login alert content:\n%v", logins)
+	}
+
+	// Repeat resume from the same IP within minutes: deduped.
+	if rec := doLogin("POST", "/api/v1/auth/resume", "203.0.113.7:1234", ""); rec.Code != http.StatusOK {
+		t.Fatalf("second resume = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := ts.alertCount(); got != 2 {
+		t.Fatalf("alerts after repeat resume = %d, want still 2", got)
+	}
+
+	// Telegram sign-in from another new IP: new-ip + login alerts again.
+	rec = doLogin("POST", "/api/v1/auth/sign-in", "198.51.100.9:1234",
+		`{"phone":"+10000000000","code":"12345","phone_code_hash":"hash"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sign-in = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := ts.alertCount(); got != 4 {
+		t.Fatalf("alerts after sign-in = %d, want 4", got)
+	}
+	if logins = loginAlerts(); len(logins) != 2 || !strings.Contains(logins[1], "Method: Telegram sign-in") ||
+		!strings.Contains(logins[1], "IP: 198.51.100.9") {
+		t.Fatalf("sign-in login alerts:\n%v", logins)
+	}
+
+	// Failed sign-in: new-IP alert only, never a #LOGIN alert.
+	rec = doLogin("POST", "/api/v1/auth/sign-in", "203.0.113.8:1234",
+		`{"phone":"+10000000000","code":"00000","phone_code_hash":"hash"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("bad sign-in = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := ts.alertCount(); got != 5 {
+		t.Fatalf("alerts after failed sign-in = %d, want 5 (new-ip only)", got)
+	}
+	if logins = loginAlerts(); len(logins) != 2 {
+		t.Fatalf("#LOGIN alerts after failed sign-in = %d, want 2:\n%v", len(logins), logins)
+	}
+
+	// Loopback logins are never reported.
+	if rec := doLogin("POST", "/api/v1/auth/resume", "127.0.0.1:36234", ""); rec.Code != http.StatusOK {
+		t.Fatalf("loopback resume = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := ts.alertCount(); got != 5 {
+		t.Fatalf("alerts after loopback login = %d, want still 5", got)
 	}
 }
