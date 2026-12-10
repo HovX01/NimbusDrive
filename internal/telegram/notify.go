@@ -75,9 +75,12 @@ func normalizePeerID(id int64) int64 {
 		return id
 	}
 	magnitude := -id
-	// -100 followed by the channel id (at least 10 digits total magnitude).
-	if magnitude >= 100_000_000_000 {
-		return magnitude - 100_000_000_000
+	// Supergroup/channel ids are -100 followed by the bare channel id
+	// (at least 9 digits): strip the "100" prefix.
+	if digits := strconv.FormatInt(magnitude, 10); len(digits) >= 12 && strings.HasPrefix(digits, "100") {
+		if rest, err := strconv.ParseInt(digits[3:], 10, 64); err == nil {
+			return rest
+		}
 	}
 	return magnitude
 }
