@@ -656,6 +656,62 @@ func TestIPGuardAlertTagAndPhnomPenhTime(t *testing.T) {
 	}
 }
 
+func TestIPGuardBotConfigStoredEncryptedInDB(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeIPGuardRepo()
+	guard := NewIPGuard(repo, IPGuardMonitor, nil, nil, nil, "test", nil, IPAlertDestStorage)
+	guard.SetEnvBotConfig("env-token", "-100111222333", "https://api.telegram.org")
+	svc := &Services{IPGuard: guard, JWTSecret: []byte("test-jwt-secret-for-bot-token")}
+
+	// Env seed is effective until UI saves.
+	if token, chat, _, ok := guard.CurrentBotConfig(); !ok || token != "env-token" || chat != "-100111222333" {
+		t.Fatalf("env bot config = %q/%q ok=%v", token, chat, ok)
+	}
+	token := "123456:ABC-secret-bot-token"
+	chat := "-100999888777"
+	apiURL := "https://api.telegram.org"
+	dest := IPAlertDestBot
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{
+		AlertDest: &dest, AlertBotToken: &token, AlertBotChatID: &chat, AlertBotAPIURL: &apiURL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Stored value is ciphertext, never the plaintext token.
+	stored, err := repo.GetIPGuardSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AlertBotToken == "" || stored.AlertBotToken == token || strings.Contains(stored.AlertBotToken, "ABC-secret") {
+		t.Fatalf("bot token not encrypted at rest: %q", stored.AlertBotToken)
+	}
+	// Effective config is the UI plaintext.
+	if gotToken, gotChat, gotURL, ok := guard.CurrentBotConfig(); !ok || gotToken != token || gotChat != chat || gotURL != apiURL {
+		t.Fatalf("effective bot config = %q/%q/%q ok=%v", gotToken, gotChat, gotURL, ok)
+	}
+	status, err := svc.IPGuardStatus(ctx, "203.0.113.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.AlertBotConfigured || status.AlertBotChatID != chat || status.AlertDest != IPAlertDestBot {
+		t.Fatalf("status bot = configured:%v chat:%q dest:%q", status.AlertBotConfigured, status.AlertBotChatID, status.AlertDest)
+	}
+	// Empty token update keeps the saved token.
+	empty := ""
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{AlertBotToken: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	if gotToken, _, _, ok := guard.CurrentBotConfig(); !ok || gotToken != token {
+		t.Fatalf("token changed on empty update: %q ok=%v", gotToken, ok)
+	}
+	// Reset returns to env bot config.
+	if _, err := svc.UpdateIPGuardSettings(ctx, IPGuardSettingsUpdate{Reset: true}); err != nil {
+		t.Fatal(err)
+	}
+	if gotToken, gotChat, _, ok := guard.CurrentBotConfig(); !ok || gotToken != "env-token" || gotChat != "-100111222333" {
+		t.Fatalf("after reset bot config = %q/%q ok=%v", gotToken, gotChat, ok)
+	}
+}
+
 func TestResolveClientIPTrustedProxyRules(t *testing.T) {
 	tests := []struct {
 		name       string

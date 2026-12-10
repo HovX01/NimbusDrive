@@ -153,7 +153,7 @@ func (s *Server) updateIPGuardSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, domain.ErrValidation)
 		return
 	}
-	if !body.Reset && body.Mode == nil && body.AlertDest == nil && body.AlertChatID == nil && body.TrustedProxies == nil {
+	if !body.Reset && body.Mode == nil && body.AlertDest == nil && body.AlertChatID == nil && body.AlertBotToken == nil && body.AlertBotChatID == nil && body.AlertBotAPIURL == nil && body.TrustedProxies == nil {
 		writeErr(w, fmt.Errorf("%w: nothing to save", domain.ErrValidation))
 		return
 	}

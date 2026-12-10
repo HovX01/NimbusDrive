@@ -106,26 +106,35 @@ func main() {
 	backupSvc := backup.NewService(cfg.DataDir, store, svc, store)
 	svc.Backup = backupSvc
 	// IP guard: new client IPs are reported to the owner's Telegram.
-	// Destination defaults to the Nimbus Storage channel (no bot configured)
-	// and is changed in Settings → Security without redeploying.
-	defaultDest := defaultIPAlertDest(cfg)
+	// Destination and bot config live in the DB (Settings → Security);
+	// env is only the initial fallback seed. Default with nothing
+	// configured: the Nimbus Storage channel.
+	persisted, persistedErr := store.GetIPGuardSettings(ctx)
+	dbBotConfigured := persistedErr == nil && persisted.AlertBotToken != "" && persisted.AlertBotChatID != ""
+	defaultDest := defaultIPAlertDest(cfg, dbBotConfigured)
 	ipNotify, ipNotifyChannel := ipGuardNotifier(cfg, tg, func() (string, int64) {
 		if svc.IPGuard == nil {
 			return defaultDest, 0
 		}
 		return svc.IPGuard.CurrentAlertDest(), svc.IPGuard.CurrentAlertChatID()
+	}, func() (string, string, string, bool) {
+		if svc.IPGuard == nil {
+			return "", "", "", false
+		}
+		return svc.IPGuard.CurrentBotConfig()
 	})
 	svc.IPGuard = app.NewIPGuard(store, app.IPGuardMode(cfg.IPGuardMode), cfg.IPAllowlist, cfg.IPBlocklist, ipNotify, ipNotifyChannel, cfg.TrustedProxies, defaultDest)
-	svc.IPGuard.BotConfigured = cfg.IPAlertBotToken != "" && cfg.IPAlertChatID != ""
-	log.Printf("ip guard: telegram alerts via %s (destination changeable in Settings > Security)", ipNotifyChannel)
+	svc.IPGuard.SetEnvBotConfig(cfg.IPAlertBotToken, cfg.IPAlertChatID, cfg.IPAlertBotAPIURL)
 	// UI-saved settings (Settings → Security) override the env defaults and
 	// survive restarts; env values remain the fallback/reset target.
-	if persisted, err := store.GetIPGuardSettings(ctx); err == nil {
-		svc.IPGuard.ApplyPersistedSettings(persisted)
-		log.Printf("ip guard: applied settings saved from the ui (mode=%q trusted_set=%v)", persisted.Mode, persisted.TrustedSet)
-	} else if !errors.Is(err, domain.ErrNotFound) {
-		log.Printf("ip guard: loading ui settings failed: %v (using environment defaults)", err)
+	if persistedErr == nil {
+		svc.IPGuard.ApplyPersistedSettings(svc.DecryptedIPGuardSettings(persisted))
+		log.Printf("ip guard: applied settings saved from the ui (mode=%q alert_dest=%q trusted_set=%v)", persisted.Mode, persisted.AlertDest, persisted.TrustedSet)
+	} else if !errors.Is(persistedErr, domain.ErrNotFound) {
+		log.Printf("ip guard: loading ui settings failed: %v (using environment defaults)", persistedErr)
 	}
+	_, _, _, botNow := svc.IPGuard.CurrentBotConfig()
+	log.Printf("ip guard: telegram alerts via %s (destination changeable in Settings > Security)", ipAlertChannelLabel(svc.IPGuard.CurrentAlertDest(), svc.IPGuard.CurrentAlertChatID(), botNow))
 	// IP geolocation/ASN from the free ip2geo (DB-IP Lite) databases:
 	// load what's on disk now, download/refresh monthly in the background.
 	if cfg.IP2GeoOff {
@@ -258,7 +267,7 @@ func main() {
 // defaultIPAlertDest resolves the environment fallback destination:
 // NIMBUS_IP_ALERT_DEST, then NIMBUS_IP_ALERT_TO_STORAGE_CHANNEL presence,
 // then the bot when configured, otherwise the storage channel.
-func defaultIPAlertDest(cfg config.Config) string {
+func defaultIPAlertDest(cfg config.Config, dbBotConfigured bool) string {
 	switch cfg.IPAlertDestEnv {
 	case app.IPAlertDestStorage, app.IPAlertDestSaved, app.IPAlertDestBot, app.IPAlertDestCustom:
 		return cfg.IPAlertDestEnv
@@ -269,7 +278,7 @@ func defaultIPAlertDest(cfg config.Config) string {
 		}
 		return app.IPAlertDestSaved
 	}
-	if cfg.IPAlertBotToken != "" && cfg.IPAlertChatID != "" {
+	if dbBotConfigured || (cfg.IPAlertBotToken != "" && cfg.IPAlertChatID != "") {
 		return app.IPAlertDestBot
 	}
 	return app.IPAlertDestStorage
@@ -299,7 +308,7 @@ func ipAlertChannelLabel(dest string, chatID int64, botConfigured bool) string {
 // read per-alert (UI changeable in Settings → Security): storage channel
 // (default; falls back to Saved Messages), Saved Messages, the configured
 // alert bot, or any custom group/channel/user by chat ID.
-func ipGuardNotifier(cfg config.Config, tg *telegram.Client, currentDest func() (string, int64)) (func(ctx context.Context, text string) error, string) {
+func ipGuardNotifier(cfg config.Config, tg *telegram.Client, currentDest func() (string, int64), currentBot func() (token, chatID, apiURL string, configured bool)) (func(ctx context.Context, text string) error, string) {
 	selfSend := func(ctx context.Context, text string) error {
 		return tg.SendMessageToSelf(ctx, text)
 	}
@@ -310,17 +319,25 @@ func ipGuardNotifier(cfg config.Config, tg *telegram.Client, currentDest func() 
 		}
 		return nil
 	}
-	var botSend func(ctx context.Context, text string) error
-	botConfigured := cfg.IPAlertBotToken != "" && cfg.IPAlertChatID != ""
-	if botConfigured {
-		bot := telegram.NewBotAPI(cfg.IPAlertBotAPIURL, cfg.IPAlertBotToken, cfg.IPAlertChatID)
-		botSend = func(ctx context.Context, text string) error {
-			if err := bot.SendMessage(ctx, cfg.IPAlertChatID, text); err != nil {
-				log.Printf("ip guard: telegram bot alert failed (%v); falling back to storage channel", err)
-				return storageSend(ctx, text)
-			}
-			return nil
+	// Bot sender reads the effective config per alert (UI-saved DB values
+	// override env without a restart).
+	botSend := func(ctx context.Context, text string) error {
+		token, chatID, apiURL, ok := "", "", "", false
+		if currentBot != nil {
+			token, chatID, apiURL, ok = currentBot()
 		}
+		if !ok {
+			return storageSend(ctx, text)
+		}
+		if apiURL == "" {
+			apiURL = "https://api.telegram.org"
+		}
+		bot := telegram.NewBotAPI(apiURL, token, chatID)
+		if err := bot.SendMessage(ctx, chatID, text); err != nil {
+			log.Printf("ip guard: telegram bot alert failed (%v); falling back to storage channel", err)
+			return storageSend(ctx, text)
+		}
+		return nil
 	}
 	send := func(ctx context.Context, text string) error {
 		dest, chatID := app.IPAlertDestStorage, int64(0)
@@ -331,10 +348,7 @@ func ipGuardNotifier(cfg config.Config, tg *telegram.Client, currentDest func() 
 		case app.IPAlertDestSaved:
 			return selfSend(ctx, text)
 		case app.IPAlertDestBot:
-			if botSend != nil {
-				return botSend(ctx, text)
-			}
-			return storageSend(ctx, text)
+			return botSend(ctx, text)
 		case app.IPAlertDestCustom:
 			if chatID != 0 {
 				if err := tg.SendMessageToPeerID(ctx, chatID, text); err != nil {
@@ -348,7 +362,7 @@ func ipGuardNotifier(cfg config.Config, tg *telegram.Client, currentDest func() 
 			return storageSend(ctx, text)
 		}
 	}
-	return send, ipAlertChannelLabel(defaultIPAlertDest(cfg), 0, botConfigured)
+	return send, ipAlertChannelLabel(defaultIPAlertDest(cfg, false), 0, cfg.IPAlertBotToken != "" && cfg.IPAlertChatID != "")
 }
 
 // runAutoDBBackup uploads a database snapshot after startup when no fresh

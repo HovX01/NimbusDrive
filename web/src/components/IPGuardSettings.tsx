@@ -77,6 +77,9 @@ export function IPGuardSettings({ token }: { token: string }) {
   const [trustedText, setTrustedText] = useState("");
   const [selectedAlertDest, setSelectedAlertDest] = useState<IPGuardStatus["alert_dest"]>("storage");
   const [alertChatIDText, setAlertChatIDText] = useState("");
+  const [botTokenText, setBotTokenText] = useState("");
+  const [botChatText, setBotChatText] = useState("");
+  const [botAPIText, setBotAPIText] = useState("");
 
   async function refresh() {
     const s = await fetchIPGuardSettings(token);
@@ -85,6 +88,8 @@ export function IPGuardSettings({ token }: { token: string }) {
     setTrustedText(s.trusted_proxies.join(", "));
     setSelectedAlertDest(s.alert_dest);
     setAlertChatIDText(s.alert_chat_id ? String(s.alert_chat_id) : "");
+    setBotChatText(s.alert_bot_chat_id ?? "");
+    setBotAPIText(s.alert_bot_api_url ?? "");
   }
 
   useEffect(() => {
@@ -127,7 +132,10 @@ export function IPGuardSettings({ token }: { token: string }) {
     (selectedMode !== status.mode ||
       trustedText !== status.trusted_proxies.join(", ") ||
       selectedAlertDest !== status.alert_dest ||
-      (selectedAlertDest === "custom" && alertChatIDText.trim() !== (status.alert_chat_id ? String(status.alert_chat_id) : "")));
+      (selectedAlertDest === "custom" && alertChatIDText.trim() !== (status.alert_chat_id ? String(status.alert_chat_id) : "")) ||
+      botTokenText.trim() !== "" ||
+      botChatText !== (status.alert_bot_chat_id ?? "") ||
+      botAPIText !== (status.alert_bot_api_url ?? ""));
 
   async function onSaveSettings() {
     if (!status) return;
@@ -145,8 +153,17 @@ export function IPGuardSettings({ token }: { token: string }) {
       }
     }
     await run("ui-settings", async () => {
-      await saveIPGuardSettings(token, { mode: selectedMode, alert_dest: selectedAlertDest, alert_chat_id: alertChatID, trusted_proxies: proxies });
+      await saveIPGuardSettings(token, {
+        mode: selectedMode,
+        alert_dest: selectedAlertDest,
+        alert_chat_id: alertChatID,
+        alert_bot_token: botTokenText.trim() || undefined,
+        alert_bot_chat_id: botChatText.trim(),
+        alert_bot_api_url: botAPIText.trim(),
+        trusted_proxies: proxies,
+      });
     }, "IP guard settings saved — applied immediately, no restart needed.");
+    setBotTokenText("");
   }
 
   async function onResetSettings() {
@@ -306,8 +323,8 @@ export function IPGuardSettings({ token }: { token: string }) {
                     key={d.value}
                     size="sm"
                     variant={selectedAlertDest === d.value ? "default" : "outline"}
-                    disabled={busyId != null || (d.value === "bot" && !status.alert_bot_configured)}
-                    title={d.value === "bot" && !status.alert_bot_configured ? "Set NIMBUS_IP_ALERT_BOT_TOKEN and NIMBUS_IP_ALERT_CHAT_ID in env first" : undefined}
+                    disabled={busyId != null}
+                    title={d.value === "bot" && !status.alert_bot_configured ? "Fill the bot token + chat ID below, then Save with Bot chat selected" : undefined}
                     onClick={() => setSelectedAlertDest(d.value)}
                   >
                     {selectedAlertDest === d.value && <Check className="mr-1 h-4 w-4" />}
@@ -337,6 +354,53 @@ export function IPGuardSettings({ token }: { token: string }) {
                   Alerts post as text into the Nimbus Storage channel — the same group your files are stored in. No env config needed.
                 </p>
               )}
+            </div>
+            <div className="grid gap-2">
+              <span className="flex flex-wrap items-center gap-2">
+                <Label>Bot chat (optional)</Label>
+                <Badge variant="secondary">{status.alert_bot_configured ? "configured" : "not configured"}</Badge>
+              </span>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="ip-bot-token">Bot token</Label>
+                  <Input
+                    id="ip-bot-token"
+                    type="password"
+                    autoComplete="off"
+                    value={botTokenText}
+                    onChange={(e) => setBotTokenText(e.target.value)}
+                    placeholder={status.alert_bot_configured ? "Configured — leave empty to keep" : "123456:ABC… from @BotFather"}
+                    className="font-mono text-xs"
+                    disabled={busyId != null}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="ip-bot-chat">Bot chat ID</Label>
+                  <Input
+                    id="ip-bot-chat"
+                    value={botChatText}
+                    onChange={(e) => setBotChatText(e.target.value)}
+                    placeholder="-1001234567890"
+                    className="font-mono text-xs"
+                    disabled={busyId != null}
+                  />
+                </div>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="ip-bot-api">Bot API base URL</Label>
+                <Input
+                  id="ip-bot-api"
+                  value={botAPIText}
+                  onChange={(e) => setBotAPIText(e.target.value)}
+                  placeholder="https://api.telegram.org"
+                  className="font-mono text-xs"
+                  disabled={busyId != null}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Used when the destination is Bot chat. The token is stored encrypted in the database and never shown again;
+                leave it empty to keep the saved one. Env <code>NIMBUS_IP_ALERT_*</code> remains only as the initial fallback.
+              </p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" disabled={busyId != null || !settingsDirty} onClick={() => void onSaveSettings()}>

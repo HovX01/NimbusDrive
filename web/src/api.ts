@@ -1327,6 +1327,8 @@ export type IPGuardStatus = {
   alert_dest_source: "ui" | "environment";
   alert_chat_id: number;
   alert_bot_configured: boolean;
+  alert_bot_chat_id?: string;
+  alert_bot_api_url?: string;
   current_ip?: string;
   env_allow: string[];
   env_block: string[];
@@ -1349,7 +1351,7 @@ export async function fetchIPGuardSettings(token: string) {
  *  Omit a field to leave it unchanged; mode:"" or reset:true clears back to env. */
 export async function saveIPGuardSettings(
   token: string,
-  body: { mode?: string; alert_dest?: string; alert_chat_id?: number; trusted_proxies?: string[]; reset?: boolean },
+  body: { mode?: string; alert_dest?: string; alert_chat_id?: number; alert_bot_token?: string; alert_bot_chat_id?: string; alert_bot_api_url?: string; trusted_proxies?: string[]; reset?: boolean },
 ) {
   return parse<IPGuardStatus>(
     await fetch(`${API}/api/v1/settings/ip-guard/settings`, {

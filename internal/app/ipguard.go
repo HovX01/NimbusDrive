@@ -53,12 +53,8 @@ type IPGuard struct {
 	NotifyChannel string // human-readable channel name for status/docs
 	// GeoLookup resolves a public IP to location/ASN (ip2geo databases).
 	// Nil disables enrichment; lookups are local and fast.
-	GeoLookup func(ctx context.Context, ip string) (domain.IPGeoInfo, bool)
-	GeoReady  func() bool
-	// BotConfigured reports whether an alert bot (token+chat) is configured
-	// via env; used for status labels and the "bot" destination. Set by main.
-	BotConfigured bool
-
+	GeoLookup  func(ctx context.Context, ip string) (domain.IPGeoInfo, bool)
+	GeoReady   func() bool
 	mu         sync.Mutex
 	mode       IPGuardMode
 	envMode    IPGuardMode
@@ -68,6 +64,11 @@ type IPGuard struct {
 	envAlertDest    string
 	alertDestFromUI bool
 	alertChatID     int64 // effective custom-destination chat ID (UI-saved)
+	// Bot config: env is the fallback seed (SetEnvBotConfig), UI-saved
+	// values (token encrypted at rest) override when present.
+	botToken, botChatID, botAPIURL          string
+	envBotToken, envBotChatID, envBotAPIURL string
+	botFromUI                               bool
 	// trustedProxies are the only peers whose X-Forwarded-For / X-Real-IP
 	// headers are believed. Nil means "unset" (environment/defaults apply
 	// at resolution time); a non-nil empty slice means trust nobody.
@@ -219,6 +220,39 @@ func (g *IPGuard) CurrentAlertChatID() int64 {
 	return g.alertChatID
 }
 
+// SetEnvBotConfig seeds the environment bot fallback (called once by main
+// before persisted UI settings are applied).
+func (g *IPGuard) SetEnvBotConfig(token, chatID, apiURL string) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.envBotToken = strings.TrimSpace(token)
+	g.envBotChatID = strings.TrimSpace(chatID)
+	g.envBotAPIURL = strings.TrimRight(strings.TrimSpace(apiURL), "/")
+	if !g.botFromUI {
+		g.botToken = g.envBotToken
+		g.botChatID = g.envBotChatID
+		g.botAPIURL = g.envBotAPIURL
+	}
+}
+
+// CurrentBotConfig returns the effective bot credentials. Configured means
+// both token and chat ID are present.
+func (g *IPGuard) CurrentBotConfig() (token, chatID, apiURL string, configured bool) {
+	if g == nil {
+		return "", "", "", false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.botToken, g.botChatID, g.botAPIURL, g.botToken != "" && g.botChatID != ""
+}
+
+func (g *IPGuard) botConfiguredLocked() bool {
+	return g.botToken != "" && g.botChatID != ""
+}
+
 // CurrentTrustedProxies returns the effective trusted-proxy prefixes.
 // Nil means unset (defaults apply); empty means trust nobody. Callers must
 // not mutate the returned slice.
@@ -260,6 +294,27 @@ func (g *IPGuard) ApplyPersistedSettings(settings domain.IPGuardSettings) {
 		g.alertDest = g.envAlertDest
 		g.alertDestFromUI = false
 		g.alertChatID = 0
+	}
+	// Bot config: any persisted UI bot field overrides the env seed.
+	if settings.AlertBotToken != "" || settings.AlertBotChatID != "" || settings.AlertBotAPIURL != "" {
+		g.botToken = settings.AlertBotToken
+		if g.botToken == "" {
+			g.botToken = g.envBotToken
+		}
+		g.botChatID = settings.AlertBotChatID
+		if g.botChatID == "" {
+			g.botChatID = g.envBotChatID
+		}
+		g.botAPIURL = settings.AlertBotAPIURL
+		if g.botAPIURL == "" {
+			g.botAPIURL = g.envBotAPIURL
+		}
+		g.botFromUI = true
+	} else {
+		g.botToken = g.envBotToken
+		g.botChatID = g.envBotChatID
+		g.botAPIURL = g.envBotAPIURL
+		g.botFromUI = false
 	}
 	if settings.TrustedSet {
 		g.trustedProxies = ParseTrustedProxies(settings.TrustedProxies) // non-nil even when empty
@@ -956,6 +1011,8 @@ type IPGuardStatus struct {
 	AlertDestSource      string                `json:"alert_dest_source"` // "ui" | "environment"
 	AlertChatID          int64                 `json:"alert_chat_id,omitempty"`
 	AlertBotConfigured   bool                  `json:"alert_bot_configured"`
+	AlertBotChatID       string                `json:"alert_bot_chat_id,omitempty"`
+	AlertBotAPIURL       string                `json:"alert_bot_api_url,omitempty"`
 	CurrentIP            string                `json:"current_ip,omitempty"`
 	EnvAllow             []string              `json:"env_allow"`
 	EnvBlock             []string              `json:"env_block"`
@@ -1017,7 +1074,9 @@ func (s *Services) IPGuardStatus(ctx context.Context, currentIP string) (IPGuard
 		status.AlertDestSource = "environment"
 	}
 	status.AlertChatID = g.alertChatID
-	status.AlertBotConfigured = g.BotConfigured
+	status.AlertBotConfigured = g.botConfiguredLocked()
+	status.AlertBotChatID = g.botChatID
+	status.AlertBotAPIURL = g.botAPIURL
 	trusted := g.trustedProxies
 	trustedFromUI := g.trustedFromUI
 	envHasProxies := len(g.envProxies) > 0
@@ -1097,8 +1156,28 @@ type IPGuardSettingsUpdate struct {
 	Mode           *string   `json:"mode"`
 	AlertDest      *string   `json:"alert_dest"`
 	AlertChatID    *int64    `json:"alert_chat_id"`
+	AlertBotToken  *string   `json:"alert_bot_token"`
+	AlertBotChatID *string   `json:"alert_bot_chat_id"`
+	AlertBotAPIURL *string   `json:"alert_bot_api_url"`
 	TrustedProxies *[]string `json:"trusted_proxies"`
 	Reset          bool      `json:"reset"`
+}
+
+// DecryptedIPGuardSettings returns a copy with the bot token decrypted for
+// in-memory application. On decryption failure (e.g. rotated JWT secret)
+// the token is dropped so the env fallback applies.
+func (s *Services) DecryptedIPGuardSettings(in domain.IPGuardSettings) domain.IPGuardSettings {
+	out := in
+	if in.AlertBotToken != "" {
+		plain, err := s.decryptTOTPSecret(in.AlertBotToken)
+		if err != nil {
+			log.Printf("ip guard: decrypting saved bot token failed: %v (falling back to env bot config)", err)
+			out.AlertBotToken = ""
+		} else {
+			out.AlertBotToken = string(plain)
+		}
+	}
+	return out
 }
 
 const ipGuardMaxTrustedProxies = 50
@@ -1122,9 +1201,29 @@ func (s *Services) UpdateIPGuardSettings(ctx context.Context, upd IPGuardSetting
 		current.Mode = ""
 		current.AlertDest = ""
 		current.AlertChatID = 0
+		current.AlertBotToken = ""
+		current.AlertBotChatID = ""
+		current.AlertBotAPIURL = ""
 		current.TrustedProxies = []string{}
 		current.TrustedSet = false
 	} else {
+		if upd.AlertBotToken != nil && strings.TrimSpace(*upd.AlertBotToken) != "" {
+			enc, err := s.encryptTOTPSecret([]byte(strings.TrimSpace(*upd.AlertBotToken)))
+			if err != nil {
+				return domain.IPGuardSettings{}, err
+			}
+			current.AlertBotToken = enc
+		}
+		if upd.AlertBotChatID != nil {
+			current.AlertBotChatID = strings.TrimSpace(*upd.AlertBotChatID)
+		}
+		if upd.AlertBotAPIURL != nil {
+			apiURL := strings.TrimRight(strings.TrimSpace(*upd.AlertBotAPIURL), "/")
+			if apiURL != "" && !validBotAPIURL(apiURL) {
+				return domain.IPGuardSettings{}, fmt.Errorf("%w: alert_bot_api_url must be an https URL", domain.ErrValidation)
+			}
+			current.AlertBotAPIURL = apiURL
+		}
 		if upd.AlertDest != nil {
 			dest := strings.ToLower(strings.TrimSpace(*upd.AlertDest))
 			switch {
@@ -1170,9 +1269,13 @@ func (s *Services) UpdateIPGuardSettings(ctx context.Context, upd IPGuardSetting
 	if err != nil {
 		return domain.IPGuardSettings{}, err
 	}
-	g.ApplyPersistedSettings(saved)
-	log.Printf("ip guard: ui settings saved (mode=%q alert_dest=%q alert_chat_id=%d trusted_set=%v proxies=%v)", saved.Mode, saved.AlertDest, saved.AlertChatID, saved.TrustedSet, saved.TrustedProxies)
+	g.ApplyPersistedSettings(s.DecryptedIPGuardSettings(saved))
+	log.Printf("ip guard: ui settings saved (mode=%q alert_dest=%q alert_chat_id=%d alert_bot=%v trusted_set=%v proxies=%v)", saved.Mode, saved.AlertDest, saved.AlertChatID, saved.AlertBotToken != "", saved.TrustedSet, saved.TrustedProxies)
 	return saved, nil
+}
+
+func validBotAPIURL(s string) bool {
+	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://127.0.0.1") || strings.HasPrefix(s, "http://localhost")
 }
 
 func normalizeTrustedProxyList(values []string) ([]string, error) {

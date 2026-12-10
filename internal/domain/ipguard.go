@@ -126,9 +126,14 @@ func IPInNetwork(addr netip.Addr, network string) bool {
 // "saved" (Saved Messages), "bot" (configured alert bot), or "custom"
 // (any group/channel/user by AlertChatID, MTProto or Bot-API style).
 type IPGuardSettings struct {
-	Mode           string    `json:"mode,omitempty"`
-	AlertDest      string    `json:"alert_dest,omitempty"`
-	AlertChatID    int64     `json:"alert_chat_id,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	AlertDest   string `json:"alert_dest,omitempty"`
+	AlertChatID int64  `json:"alert_chat_id,omitempty"`
+	// AlertBotToken is the UI-saved bot token. At rest it is AES-GCM
+	// ciphertext (see app IP guard settings); never exposed via the API.
+	AlertBotToken  string    `json:"-"`
+	AlertBotChatID string    `json:"alert_bot_chat_id,omitempty"`
+	AlertBotAPIURL string    `json:"alert_bot_api_url,omitempty"`
 	TrustedProxies []string  `json:"trusted_proxies"`
 	TrustedSet     bool      `json:"trusted_set"`
 	UpdatedAt      time.Time `json:"updated_at"`
