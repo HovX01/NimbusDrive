@@ -205,6 +205,18 @@ export function DriveShell(props: Props) {
   onUploadRef.current = onUpload;
   const searchingMode = query.trim().length >= 2;
 
+  // The shell is a fixed h-dvh app frame with its own internal scroller
+  // (below), so the document itself must not scroll — otherwise mobile
+  // browser chrome showing/hiding would shift the frame. Dialogs manage
+  // body overflow on top of this and restore it.
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     fetchStorageStats(token, 7)
@@ -497,7 +509,8 @@ export function DriveShell(props: Props) {
 
   return (
     <TooltipProvider>
-      <div className="flex min-h-dvh bg-background text-foreground">
+      <div className="relative flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+      <div className="flex min-h-0 flex-1">
         <input
           ref={fileInput}
           type="file"
@@ -510,7 +523,7 @@ export function DriveShell(props: Props) {
         />
 
         {/* Desktop Sidebar Workspace Rail */}
-        <aside className="sticky top-0 hidden h-dvh w-[252px] shrink-0 flex-col border-r border-border bg-card/70 lg:flex">
+        <aside className="hidden h-dvh w-[252px] shrink-0 flex-col overflow-y-auto border-r border-border bg-card/70 lg:flex">
           <div className="flex h-14 items-center border-b border-border/60 px-5">
             <button
               type="button"
@@ -608,9 +621,9 @@ export function DriveShell(props: Props) {
         </aside>
 
         {/* Main Workspace Column */}
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* Crisp 3-Zone Top Header Bar */}
-          <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border/80 bg-background/85 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
+          <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border/80 bg-background/85 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
             {/* Left Zone: Mobile brand or Desktop contextual breadcrumb */}
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <button
@@ -722,8 +735,11 @@ export function DriveShell(props: Props) {
             </div>
           </header>
 
-          {/* Main Content Viewport */}
-          <main className="mx-auto flex w-full min-w-0 max-w-[1220px] flex-1 flex-col px-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-6 sm:px-6 lg:px-8 lg:pb-12">
+          {/* Main Content Viewport — internal scroller inside the h-dvh shell,
+              so the mobile nav (in-flow below) stays glued to the visible
+              bottom while mobile browser chrome shows/hides on scroll */}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
+          <main className="mx-auto flex w-full min-w-0 max-w-[1220px] flex-col px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-6 sm:px-6 lg:px-8 lg:pb-12">
             {section === "settings" ? (
               <SettingsPage token={token} onDatabaseImported={onDatabaseImported} />
             ) : section === "buckets" ? (
@@ -1238,7 +1254,9 @@ export function DriveShell(props: Props) {
               </motion.div>
             )}
           </main>
+          </div>
         </div>
+      </div>
 
         {/* Floating Selection Bar */}
         <AnimatePresence>
@@ -1250,7 +1268,7 @@ export function DriveShell(props: Props) {
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               role="toolbar"
               aria-label="Selection actions"
-              className="fixed bottom-20 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-border bg-foreground px-2 py-1.5 text-background shadow-xl lg:bottom-6"
+              className="absolute bottom-20 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-border bg-foreground px-2 py-1.5 text-background shadow-xl lg:bottom-6"
             >
               <span className="px-2.5 text-xs font-semibold tabular-nums whitespace-nowrap">
                 {selectedCount} selected
@@ -1292,7 +1310,7 @@ export function DriveShell(props: Props) {
         {/* Mobile Bottom Navigation Bar (hidden on lg+ where desktop sidebar is active) */}
         <nav
           aria-label="Mobile navigation"
-          className="fixed inset-x-0 bottom-0 z-40 flex h-14 items-center justify-around border-t border-border bg-card/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
+          className="relative z-40 flex h-14 shrink-0 items-center justify-around border-t border-border bg-card/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
         >
           <button
             type="button"
