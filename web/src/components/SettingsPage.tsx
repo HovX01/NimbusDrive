@@ -507,7 +507,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
       <PageHeader title="Settings" description="Keys, backups, security & accounts." />
 
       <Tabs defaultValue="storage" className="w-full min-w-0">
-        <div className="sticky top-16 z-30 -mx-4 bg-background px-4 py-1.5 sm:-mx-6 sm:px-6">
+        <div className="sticky top-16 z-30 -mx-4 bg-background px-4 py-1 sm:-mx-6 sm:px-6">
         <TabsList className="w-full max-w-full justify-start overflow-x-auto shadow-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <TabsTrigger value="storage"><KeyRound /> Storage</TabsTrigger>
           <TabsTrigger value="security"><ShieldCheck /> Security</TabsTrigger>
@@ -517,12 +517,12 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
         </TabsList>
         </div>
 
-        <TabsContent value="security" className="grid min-w-0 gap-4 mt-2">
+        <TabsContent value="security" className="grid min-w-0 gap-4 mt-1.5">
           <IPGuardSettings token={token} />
           <SecuritySettings token={token} />
         </TabsContent>
 
-        <TabsContent value="storage" className="grid min-w-0 max-w-5xl gap-4 lg:grid-cols-3 mt-2">
+        <TabsContent value="storage" className="grid min-w-0 max-w-5xl gap-4 lg:grid-cols-3 mt-1.5">
           {loading ? (
             <div className="grid gap-2">
               <Skeleton className="h-10 w-full" />
@@ -713,7 +713,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
           )}
         </TabsContent>
 
-        <TabsContent value="backup" className="grid min-w-0 max-w-3xl gap-3 mt-2">
+        <TabsContent value="backup" className="grid min-w-0 max-w-3xl gap-3 mt-1.5">
           <Card className="min-w-0 rounded-2xl">
             <CardHeader>
               <CardTitle>Database backup</CardTitle>
@@ -879,7 +879,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
           </Card>
         </TabsContent>
 
-        <TabsContent value="social" className="grid min-w-0 max-w-3xl gap-3 mt-2">
+        <TabsContent value="social" className="grid min-w-0 max-w-3xl gap-3 mt-1.5">
           <p className="text-sm text-muted-foreground">
             Connect with your browser login. {connectorReady ? "Connector is ready." : "Install the Nimbus Social Connector once for one-click connect."}
           </p>
@@ -969,7 +969,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
           )}
         </TabsContent>
 
-        <TabsContent value="bots" className="grid min-w-0 max-w-3xl gap-3 mt-2">
+        <TabsContent value="bots" className="grid min-w-0 max-w-3xl gap-3 mt-1.5">
           <p className="text-sm text-muted-foreground">Telegram bots allowed to store files in this drive.</p>
           {botsError && (
             <Alert variant="destructive">

@@ -53,7 +53,8 @@ pastel pool, never *-300 on white.
   (create sheet: Upload/New folder/Note/Fetch), Trash, More (sheet: Home,
   Trash, Storage API, S3 Buckets, Sign out). Active = indigo pill. Hides on
   scroll down, returns on scroll up; sheets anchor above it. Content gets
-  safe-area bottom clearance and a fade strip above the dock. Selecting
+  safe-area bottom clearance (no fade strip — it ghosted text above the
+  dock and read as a rendering bug). Selecting
   files raises a dark floating selection bar (count / Clear / Select all /
   Move / Delete) above the dock; `/` focuses search, `Esc` in search clears
   it, `⌘K` focuses search at any time. Section switches fade once (200ms).

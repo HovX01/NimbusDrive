@@ -953,13 +953,11 @@ export function DriveShell(props: Props) {
           </div>
         )}
 
-        <div aria-hidden className="pointer-events-none fixed inset-x-0 bottom-[76px] z-30 h-12 bg-gradient-to-t from-background to-transparent" />
-
         {/* Personal OS floating dock */}
         <nav
           aria-label="Primary"
           className={cn(
-            "fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-card/90 p-1.5 shadow-xl backdrop-blur-md transition-transform duration-200",
+            "fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-card/90 p-1 shadow-xl backdrop-blur-md transition-transform duration-200",
             dockHidden && !dockSheet && "translate-y-[180%]",
           )}
         >
@@ -969,7 +967,7 @@ export function DriveShell(props: Props) {
             aria-current={section === "dashboard" ? "page" : undefined}
             onClick={() => { setDockSheet(null); goHome(); }}
             className={cn(
-              "flex items-center gap-1.5 rounded-full px-3 py-2 text-[13px] font-semibold transition-colors",
+              "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors",
               section === "dashboard" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -982,7 +980,7 @@ export function DriveShell(props: Props) {
             aria-current={section === "drive" ? "page" : undefined}
             onClick={() => { setDockSheet(null); goDrive(); }}
             className={cn(
-              "flex items-center gap-1.5 rounded-full px-3 py-2 text-[13px] font-semibold transition-colors",
+              "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors",
               section === "drive" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -995,7 +993,7 @@ export function DriveShell(props: Props) {
             aria-label={dockSheet === "create" ? "Close create menu" : "Create or upload"}
             onClick={() => setDockSheet((s) => (s === "create" ? null : "create"))}
             className={cn(
-              "grid h-10 w-10 place-items-center rounded-full shadow-md transition-all",
+              "grid h-9 w-9 place-items-center rounded-full shadow-md transition-all",
               dockSheet === "create" ? "rotate-90 bg-primary text-primary-foreground" : "bg-primary text-primary-foreground hover:scale-105",
             )}
           >
@@ -1007,7 +1005,7 @@ export function DriveShell(props: Props) {
             aria-current={section === "trash" ? "page" : undefined}
             onClick={() => { setDockSheet(null); goTrash(); }}
             className={cn(
-              "flex items-center gap-1.5 rounded-full px-3 py-2 text-[13px] font-semibold transition-colors",
+              "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors",
               section === "trash" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -1021,7 +1019,7 @@ export function DriveShell(props: Props) {
             aria-current={section === "settings" || section === "buckets" ? "page" : undefined}
             onClick={() => setDockSheet((s) => (s === "more" ? null : "more"))}
             className={cn(
-              "flex items-center gap-1.5 rounded-full px-3 py-2 text-[13px] font-semibold transition-colors",
+              "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold transition-colors",
               dockSheet === "more" || section === "settings" || section === "buckets" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
             )}
           >
