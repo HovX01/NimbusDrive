@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Fingerprint, KeyRound, Send, Timer } from "lucide-react";
+import { Check, Fingerprint, KeyRound, Lock, Send, ShieldCheck, Sparkles, Timer } from "lucide-react";
 import { LogoMark } from "./BrandMark";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
@@ -11,57 +11,80 @@ import { Skeleton } from "./ui/skeleton";
 function AuthShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="grid min-h-dvh bg-background md:grid-cols-2">
-      {/* Brand panel — indigo hero on mobile, full-height split panel on desktop. */}
-      <aside className="relative overflow-hidden bg-primary px-6 pb-20 pt-10 text-primary-foreground sm:px-10 md:flex md:flex-col md:justify-between md:px-12 md:pb-12 md:pt-12">
-        <div aria-hidden className="absolute -right-24 -top-24 h-72 w-72 rounded-full bg-white/10" />
-        <div aria-hidden className="absolute -bottom-32 -left-16 h-80 w-80 rounded-full bg-white/10" />
-        <LogoMark className="absolute -bottom-8 -right-4 h-56 w-56 text-white/10" />
+      {/* Architectural brand panel */}
+      <aside className="relative overflow-hidden bg-slate-950 px-6 pb-20 pt-10 text-slate-50 sm:px-10 md:flex md:flex-col md:justify-between md:px-14 md:pb-14 md:pt-12">
+        {/* Subtle architectural grid & top indigo radiance */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 opacity-[0.14]"
+          style={{
+            backgroundImage:
+              "linear-gradient(to right, rgba(255,255,255,0.16) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.16) 1px, transparent 1px)",
+            backgroundSize: "48px 48px",
+          }}
+        />
+        <div
+          aria-hidden
+          className="pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-indigo-500/25 blur-3xl"
+        />
+        <div
+          aria-hidden
+          className="pointer-events-none absolute -bottom-24 right-0 h-80 w-80 rounded-full bg-sky-500/15 blur-3xl"
+        />
+
         <div className="relative flex items-center gap-2.5">
-          <LogoMark className="h-8 w-8 shrink-0 text-white" />
-          <span className="font-display text-xl font-extrabold tracking-tight">Nimbus</span>
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15">
+            <LogoMark className="h-5 w-5 text-white" />
+          </div>
+          <span className="font-display text-lg font-extrabold tracking-tight text-white">Nimbus</span>
         </div>
-        <div className="relative mt-8 md:mt-0">
-          <h1 className="font-display text-[28px] font-extrabold leading-[1.05] tracking-tight sm:text-4xl md:text-5xl">
+
+        <div className="relative mt-10 max-w-md md:mt-0">
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-indigo-300">
+            Personal Cloud Workspace
+          </p>
+          <h1 className="mt-3 font-display text-3xl font-extrabold leading-[1.08] tracking-tight text-white sm:text-4xl lg:text-[44px]">
             Your cloud,
             <br />
-            at home.
+            under your control.
           </h1>
-          <p className="mt-3 max-w-sm text-[15px] leading-relaxed text-white/80">
-            A personal drive backed by your own Telegram account — always on, private, and yours.
+          <p className="mt-4 text-[15px] leading-relaxed text-slate-300">
+            A private drive backed by your own Telegram storage channels — fast streaming, browser media editing, and S3 access from anywhere.
           </p>
-          <ul className="mt-8 hidden max-w-sm gap-3.5 text-[15px] md:grid">
+
+          <ul className="mt-8 hidden gap-3.5 border-t border-white/10 pt-6 text-sm text-slate-200 md:grid">
             {[
-              "No desktop app needed — open it anywhere",
-              "Your keys stay on your server",
-              "Share, fetch and edit media in the browser",
-            ].map((f) => (
-              <li key={f} className="flex items-center gap-2.5">
-                <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-white/15">
-                  <Check className="h-3.5 w-3.5" />
+              { icon: Lock, text: "Zero third-party storage — keys stay on your server" },
+              { icon: Sparkles, text: "Stream, preview, fetch, and trim media in the browser" },
+              { icon: ShieldCheck, text: "Passkeys, TOTP, IP guard, and isolated S3 buckets" },
+            ].map((item) => (
+              <li key={item.text} className="flex items-center gap-3">
+                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-white/[0.08] text-indigo-300 ring-1 ring-white/10">
+                  <item.icon className="h-3.5 w-3.5" />
                 </span>
-                {f}
+                <span>{item.text}</span>
               </li>
             ))}
           </ul>
         </div>
-        <p className="relative mt-10 hidden text-sm text-white/60 md:block">
-          Private by design — your files live in your own Telegram channels.
+
+        <p className="relative mt-10 hidden text-xs text-slate-400 md:block">
+          Self-hosted &amp; private by design · Backed by your own Telegram account
         </p>
       </aside>
 
-      {/* Form panel — bottom sheet on mobile, centered column on desktop. */}
-      <main className="relative -mt-8 flex flex-1 flex-col rounded-t-[2rem] bg-background px-5 pb-10 pt-7 sm:px-8 md:mt-0 md:items-center md:justify-center md:rounded-none md:py-12">
+      {/* Form column */}
+      <main className="relative -mt-8 flex flex-1 flex-col rounded-t-[2rem] bg-background px-5 pb-10 pt-8 sm:px-8 md:mt-0 md:items-center md:justify-center md:rounded-none md:px-12 md:py-12">
         <div className="mx-auto w-full max-w-[400px]">
-          <div className="grid gap-4">{children}</div>
+          <div className="grid gap-5">{children}</div>
           <p className="mt-8 text-center text-xs leading-relaxed text-muted-foreground md:hidden">
-            Private by design — your files live in your own Telegram channels.
+            Self-hosted &amp; private by design · Backed by your own Telegram account
           </p>
         </div>
       </main>
     </div>
   );
 }
-
 
 function AuthError({ message }: { message: string }) {
   const text = /[.!?]$/.test(message.trim()) ? message : `${message}.`;
@@ -93,9 +116,10 @@ export function AccessKeyScreen(props: AccessProps) {
   if (!props.showAdvanced) {
     return (
       <AuthShell>
-        <div className="grid gap-2 pt-2">
-          <Skeleton className="h-4 w-3/4" />
+        <div className="grid gap-2.5 pt-2">
+          <Skeleton className="h-5 w-2/3" />
           <Skeleton className="h-4 w-1/2" />
+          <Skeleton className="mt-2 h-10 w-full" />
         </div>
       </AuthShell>
     );
@@ -103,17 +127,27 @@ export function AccessKeyScreen(props: AccessProps) {
 
   return (
     <AuthShell>
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20">
         <KeyRound className="h-5 w-5" />
       </div>
       <div>
-        <CardTitle className="font-display text-[26px] font-extrabold">Welcome back</CardTitle>
+        <CardTitle className="font-display text-2xl font-extrabold tracking-tight">Welcome back</CardTitle>
         <CardDescription className="mt-2 leading-relaxed">
-          For private servers, the key lives in <code className="rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground">data/access.secret</code> on the server.
-          <span className="mt-1 block">On mobile, use <code className="whitespace-nowrap rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground">?access=…</code> in the link.</span>
+          For private servers, the key lives in{" "}
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground">
+            data/access.secret
+          </code>{" "}
+          on the server.
+          <span className="mt-1 block">
+            On mobile, append{" "}
+            <code className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground">
+              ?access=…
+            </code>{" "}
+            to the URL.
+          </span>
         </CardDescription>
       </div>
-      <CardContent className="grid gap-3 p-0 pt-2">
+      <CardContent className="grid gap-3.5 p-0 pt-1">
         <div className="grid gap-1.5">
           <Label htmlFor="access-key">Access key</Label>
           <Input
@@ -129,17 +163,17 @@ export function AccessKeyScreen(props: AccessProps) {
             }}
           />
         </div>
-        <Button disabled={props.busy || !props.value.trim()} onClick={props.onSubmit}>
+        <Button className="h-10" disabled={props.busy || !props.value.trim()} onClick={props.onSubmit}>
           {props.busy ? "Unlocking…" : "Unlock Nimbus"}
         </Button>
         {props.showPasskey && props.onPasskey && (
-          <Button variant="outline" disabled={props.busy} onClick={props.onPasskey}>
-            <Fingerprint className="mr-2 h-4 w-4" />
+          <Button variant="outline" className="h-10" disabled={props.busy} onClick={props.onPasskey}>
+            <Fingerprint className="h-4 w-4" />
             Sign in with passkey
           </Button>
         )}
         {props.showTotp && props.onTotp && (
-          <div className="grid gap-1.5 border-t border-border/60 pt-3">
+          <div className="grid gap-2 border-t border-border/70 pt-4">
             <Label htmlFor="totp-code">Authenticator code</Label>
             <div className="flex gap-2">
               <Input
@@ -158,7 +192,7 @@ export function AccessKeyScreen(props: AccessProps) {
                 disabled={props.busy || totpCode.length !== 6}
                 onClick={() => props.onTotp?.(totpCode)}
               >
-                <Timer className="mr-2 h-4 w-4" />
+                <Timer className="h-4 w-4" />
                 Verify
               </Button>
             </div>
@@ -167,9 +201,7 @@ export function AccessKeyScreen(props: AccessProps) {
             </p>
           </div>
         )}
-        {props.error && (
-          <AuthError message={props.error} />
-        )}
+        {props.error && <AuthError message={props.error} />}
       </CardContent>
     </AuthShell>
   );
@@ -188,8 +220,11 @@ type SetupProps = {
 export function SetupScreen(props: SetupProps) {
   return (
     <AuthShell>
+      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20">
+        <Check className="h-5 w-5" />
+      </div>
       <div>
-        <CardTitle className="font-display text-[26px] font-extrabold">Connect Telegram</CardTitle>
+        <CardTitle className="font-display text-2xl font-extrabold tracking-tight">Connect Telegram</CardTitle>
         <CardDescription className="mt-2 leading-relaxed">
           One-time setup. Get credentials from{" "}
           <a
@@ -200,10 +235,11 @@ export function SetupScreen(props: SetupProps) {
           >
             my.telegram.org/apps
           </a>{" "}
-          — or set them in your server <code className="rounded bg-muted px-1 py-0.5 text-[12px]">.env</code> to skip this.
+          — or set them in your server{" "}
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground">.env</code> to skip this.
         </CardDescription>
       </div>
-      <CardContent className="grid gap-3 p-0 pt-2">
+      <CardContent className="grid gap-3.5 p-0 pt-1">
         <div className="grid gap-1.5">
           <Label htmlFor="api-id">API ID</Label>
           <Input
@@ -225,12 +261,10 @@ export function SetupScreen(props: SetupProps) {
             autoComplete="off"
           />
         </div>
-        <Button disabled={props.busy || !props.apiId || !props.apiHash} onClick={props.onSave}>
+        <Button className="h-10" disabled={props.busy || !props.apiId || !props.apiHash} onClick={props.onSave}>
           {props.busy ? "Connecting…" : "Continue"}
         </Button>
-        {props.error && (
-          <AuthError message={props.error} />
-        )}
+        {props.error && <AuthError message={props.error} />}
       </CardContent>
     </AuthShell>
   );
@@ -257,18 +291,18 @@ export function LoginScreen(props: LoginProps) {
 
   return (
     <AuthShell>
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#229ED9] text-white shadow-[0_8px_24px_-8px_oklch(0.65_0.12_235/0.9)]">
+      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 ring-1 ring-sky-500/20 dark:bg-sky-400/15 dark:text-sky-400">
         <Send className="h-5 w-5" />
       </div>
       <div>
-        <CardTitle className="font-display text-[26px] font-extrabold">Sign in with Telegram</CardTitle>
+        <CardTitle className="font-display text-2xl font-extrabold tracking-tight">Sign in with Telegram</CardTitle>
         <CardDescription className="mt-2 leading-relaxed">
           {codeStep
-            ? "We sent you a code in Telegram — enter it below. Your session stays on this server."
-            : "Your phone number is your key — Telegram sends the code, this server keeps the session. No extra password."}
+            ? "We sent you a login code in Telegram — enter it below. Your session stays on this server."
+            : "Your phone number is your key — Telegram sends a login code and this server stores the session."}
         </CardDescription>
       </div>
-      <CardContent className="grid gap-3 p-0 pt-2">
+      <CardContent className="grid gap-3.5 p-0 pt-1">
         <div className="grid gap-1.5">
           <Label htmlFor="phone">Phone number</Label>
           <Input
@@ -280,11 +314,14 @@ export function LoginScreen(props: LoginProps) {
             autoComplete="tel"
             autoFocus={!codeStep}
             disabled={codeStep}
+            onKeyDown={(e) => {
+              if (!codeStep && e.key === "Enter" && props.phone.trim()) props.onSendCode();
+            }}
           />
         </div>
         {!codeStep ? (
           <Button
-            className="bg-[#229ED9] hover:bg-[#1d8fc4]"
+            className="h-10 bg-sky-600 text-white hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400 dark:text-slate-950"
             disabled={props.busy || !props.phone.trim()}
             onClick={props.onSendCode}
           >
@@ -302,6 +339,9 @@ export function LoginScreen(props: LoginProps) {
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && props.code.trim()) props.onSignIn();
+                }}
               />
             </div>
             {props.need2fa && (
@@ -317,7 +357,7 @@ export function LoginScreen(props: LoginProps) {
               </div>
             )}
             <Button
-              className="bg-[#229ED9] hover:bg-[#1d8fc4]"
+              className="h-10 bg-sky-600 text-white hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400 dark:text-slate-950"
               disabled={props.busy || !props.code.trim()}
               onClick={props.onSignIn}
             >
@@ -328,9 +368,7 @@ export function LoginScreen(props: LoginProps) {
             </Button>
           </>
         )}
-        {props.error && (
-          <AuthError message={props.error} />
-        )}
+        {props.error && <AuthError message={props.error} />}
       </CardContent>
     </AuthShell>
   );
@@ -339,9 +377,10 @@ export function LoginScreen(props: LoginProps) {
 export function BootScreen() {
   return (
     <AuthShell>
-      <div className="grid gap-2 pt-2">
-        <Skeleton className="h-4 w-3/4" />
+      <div className="grid gap-2.5 pt-2">
+        <Skeleton className="h-5 w-2/3" />
         <Skeleton className="h-4 w-1/2" />
+        <Skeleton className="mt-2 h-10 w-full" />
       </div>
     </AuthShell>
   );

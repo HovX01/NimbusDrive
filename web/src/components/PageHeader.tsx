@@ -8,27 +8,26 @@ type Props = {
   className?: string;
 };
 
-/**
- * Optional leading control (e.g. the sidebar collapse toggle) rendered on the
- * same line as the title. DriveShell provides it; pages stay decoupled.
- */
 export const HeaderLeadingContext = createContext<ReactNode | null>(null);
 
-/**
- * Consistent minimal page header used across Drive, Trash, Buckets and Settings pages.
- */
 export function PageHeader({ title, description, actions, className }: Props) {
   const leading = useContext(HeaderLeadingContext);
   return (
-    <header className={cn("flex flex-wrap items-end justify-between gap-3 border-b pb-4", className)}>
+    <header className={cn("flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5", className)}>
       <div className="min-w-0">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           {leading}
-          <h1 className="font-display truncate text-[26px] font-extrabold leading-none tracking-tight sm:text-3xl">{title}</h1>
+          <h1 className="font-display text-balance truncate text-2xl font-bold tracking-tight text-foreground sm:text-[28px]">
+            {title}
+          </h1>
         </div>
-        {description && <p className="mt-2 text-sm text-muted-foreground">{description}</p>}
+        {description && (
+          <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+            {description}
+          </p>
+        )}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
     </header>
   );
 }

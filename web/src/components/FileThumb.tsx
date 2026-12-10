@@ -31,6 +31,7 @@ export function FileThumb({
   mime,
   isFolder,
   compact = false,
+  className,
 }: {
   token: string;
   id: string;
@@ -38,6 +39,7 @@ export function FileThumb({
   mime: string;
   isFolder: boolean;
   compact?: boolean;
+  className?: string;
 }) {
   const kind = previewKind(name, mime, isFolder);
   const [src, setSrc] = useState<string | null>(null);
@@ -102,16 +104,15 @@ export function FileThumb({
   const showMedia = (kind === "image" || kind === "video") && !!src && !failed;
   const Icon = ICON[kind];
 
-  // Midnight tint per kind: the tile glows in its own colour over ink navy.
   const kindTint: Record<PreviewKind, string> = {
-    folder: "bg-amber-50 text-amber-600",
-    image: "bg-cyan-50 text-cyan-600",
-    video: "bg-violet-50 text-violet-600",
-    audio: "bg-teal-50 text-teal-600",
-    pdf: "bg-rose-50 text-rose-600",
-    text: "bg-sky-50 text-sky-600",
-    archive: "bg-orange-50 text-orange-600",
-    file: "bg-slate-50 text-slate-500",
+    folder: "bg-amber-500/12 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400",
+    image: "bg-sky-500/12 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400",
+    video: "bg-indigo-500/12 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400",
+    audio: "bg-teal-500/12 text-teal-600 dark:bg-teal-500/15 dark:text-teal-400",
+    pdf: "bg-rose-500/12 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400",
+    text: "bg-blue-500/12 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400",
+    archive: "bg-orange-500/12 text-orange-600 dark:bg-orange-500/15 dark:text-orange-400",
+    file: "bg-muted text-muted-foreground",
   };
 
   return (
@@ -120,22 +121,32 @@ export function FileThumb({
       aria-hidden
       className={cn(
         "relative grid w-full place-items-center overflow-hidden bg-muted/60 text-muted-foreground",
-        compact ? "h-10 w-10 shrink-0 rounded-lg" : "aspect-[16/10] rounded-none",
+        compact ? "h-9 w-9 shrink-0 rounded-lg" : "aspect-[16/10] rounded-none",
         showMedia && "bg-zinc-950 text-white",
         !showMedia && kindTint[kind],
+        className,
       )}
     >
       {showMedia ? (
         <>
-          <img src={src!} alt="" className="h-full w-full object-cover" loading="lazy" />
+          <img
+            src={src!}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+            loading="lazy"
+          />
           {kind === "video" && (
-            <span className="absolute bottom-1.5 left-1.5 grid h-7 w-7 place-items-center rounded-full bg-black/70 text-white ring-1 ring-white/25 backdrop-blur">
-              <Play className="h-3 w-3 fill-current" />
-            </span>
+            <>
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
+              <span className="absolute bottom-2 left-2 grid h-7 w-7 place-items-center rounded-full bg-black/65 text-white ring-1 ring-white/25 backdrop-blur-sm">
+                <Play className="h-3 w-3 translate-x-px fill-current" />
+              </span>
+            </>
           )}
         </>
       ) : (
-        <Icon className={cn(compact ? "h-4 w-4" : "h-9 w-9")} strokeWidth={1.5} />
+        <Icon className={cn(compact ? "h-4 w-4" : "h-8 w-8")} strokeWidth={1.6} />
       )}
     </div>
   );

@@ -2,7 +2,6 @@ import { cn } from "@/lib/utils";
 
 /**
  * Nimbus cloud mark — overlapping circles over a pill bar, one silhouette.
- * Fill follows currentColor so it works on indigo tiles and inverse panels.
  */
 export function LogoMark({ className }: { className?: string }) {
   return (
@@ -23,28 +22,28 @@ type Props = {
 
 export function BrandMark({ large = false, showWordmark = true, sub }: Props) {
   return (
-    <div className="flex items-center gap-2.5">
+    <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
       <span
         aria-hidden
         className={cn(
-          "grid shrink-0 place-items-center bg-[#5546d8] text-white shadow-sm",
-          large ? "h-10 w-10 rounded-xl" : "h-7 w-7 rounded-lg",
+          "grid shrink-0 place-items-center bg-primary text-primary-foreground shadow-xs ring-1 ring-inset ring-white/15",
+          large ? "h-10 w-10 rounded-xl" : "h-8 w-8 rounded-lg",
         )}
       >
-        <LogoMark className={large ? "h-6 w-6" : "h-4 w-4"} />
+        <LogoMark className={large ? "h-6 w-6" : "h-4.5 w-4.5"} />
       </span>
       {showWordmark && (
         <span className="flex flex-col leading-none">
           <span
             className={cn(
-              "font-display font-extrabold tracking-tight text-foreground",
-              large ? "text-[21px]" : "text-[16px]",
+              "font-display font-bold tracking-tight text-foreground whitespace-nowrap",
+              large ? "text-xl" : "text-[16px]",
             )}
           >
             Nimbus
           </span>
           {sub ? (
-            <span className="mt-1 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">{sub}</span>
+            <span className="mt-1 text-xs text-muted-foreground">{sub}</span>
           ) : null}
         </span>
       )}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronLeft, Container, Copy, Folder, Loader2, Plus, RefreshCw } from "lucide-react";
+import { ArrowRight, Check, ChevronLeft, Container, Copy, Folder, Loader2, Plus, RefreshCw } from "lucide-react";
 import {
   createS3Bucket,
   fetchS3BucketObjects,
@@ -14,12 +14,11 @@ import { copyText } from "../lib/clipboard";
 import { PageHeader } from "./PageHeader";
 import { EmptyState } from "./EmptyState";
 import { Alert, AlertDescription } from "./ui/alert";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { Card, CardContent } from "./ui/card";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Select } from "./ui/select";
-import { Separator } from "./ui/separator";
 import { Skeleton } from "./ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 
@@ -130,22 +129,22 @@ export function S3BucketsPage({ token }: Props) {
   }
 
   return (
-    <div className="grid gap-5">
+    <div className="grid gap-6">
       <PageHeader
         title={openBucket ? openBucket.name : "S3 Buckets"}
         description={
           openBucket
-            ? `Objects stored in this bucket via the S3-compatible gateway${openBucket.credential_label ? ` (credential "${openBucket.credential_label}")` : ""}.`
-            : "Buckets belong to a credential; the same bucket name can exist under different credentials. Create one, then point your S3 client at it with that credential's keys."
+            ? `Objects stored in this bucket via the S3-compatible gateway${openBucket.credential_label ? ` · ${openBucket.credential_label}` : ""}.`
+            : "Isolated S3-compatible buckets scoped per credential. Create one and connect with rclone, rustic, or aws-cli."
         }
         actions={
           openBucket ? (
-            <Button variant="outline" onClick={() => setOpenBucket(null)}>
-              <ChevronLeft /> All buckets
+            <Button variant="outline" size="sm" onClick={() => setOpenBucket(null)}>
+              <ChevronLeft className="h-4 w-4" /> All buckets
             </Button>
           ) : (
-            <Button variant="outline" disabled={loading} onClick={() => void refresh()}>
-              <RefreshCw className={cn(loading && "animate-spin")} /> Refresh
+            <Button variant="outline" size="sm" disabled={loading} onClick={() => void refresh()}>
+              <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} /> Refresh
             </Button>
           )
         }
@@ -158,7 +157,7 @@ export function S3BucketsPage({ token }: Props) {
       )}
       {message && (
         <Alert>
-          <Check className="h-4 w-4 text-green-600" />
+          <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
           <AlertDescription>{message}</AlertDescription>
         </Alert>
       )}
@@ -166,10 +165,10 @@ export function S3BucketsPage({ token }: Props) {
       {openBucket ? (
         <div className="grid gap-4">
           {uploadHint && (
-            <div className="flex items-center gap-2 rounded-xl border bg-card px-3 py-2">
+            <div className="flex items-center gap-2 rounded-xl border border-border/80 bg-card px-3.5 py-2.5">
               <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{uploadHint}</code>
               <Button variant="outline" size="sm" onClick={() => void copyUploadCommand()}>
-                {copied ? <Check /> : <Copy />}
+                {copied ? <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                 {copied ? "Copied" : "Copy"}
               </Button>
             </div>
@@ -177,7 +176,7 @@ export function S3BucketsPage({ token }: Props) {
           {objectsLoading ? (
             <div className="grid gap-2">
               {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-11 w-full" />
+                <Skeleton key={i} className="h-11 w-full rounded-xl" />
               ))}
             </div>
           ) : objects === null || objects.length === 0 ? (
@@ -191,47 +190,55 @@ export function S3BucketsPage({ token }: Props) {
           )}
         </div>
       ) : (
-        <div className="grid gap-5">
-          <div className="grid max-w-xl gap-1.5">
-            <Label htmlFor="bucket-credential">Credential</Label>
-            <Select
-              id="bucket-credential"
-              value={newBucketCredId}
-              onChange={(e) => setNewBucketCredId(e.target.value)}
-              disabled={credentials.length === 0}
-            >
-              {credentials.length === 0 && <option value="">Primary</option>}
-              {credentials.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.label}{c.primary ? " (primary)" : ""}{c.read_only ? " — read-only" : ""}
-                </option>
-              ))}
-            </Select>
-            <Label htmlFor="bucket-name">New bucket</Label>
-            <div className="flex gap-2">
-              <Input
-                id="bucket-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="my-bucket"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void handleCreate();
-                }}
-              />
-              <Button disabled={busy || !name.trim()} onClick={() => void handleCreate()}>
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus />}
-                Create
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">Lowercase letters, numbers, dots and hyphens · 3–63 characters. The same name under another credential is a different bucket.</p>
-          </div>
-
-          <Separator />
+        <div className="grid gap-6">
+          <Card>
+            <CardContent className="grid max-w-2xl gap-4 p-5">
+              <div className="grid gap-4 sm:grid-cols-[200px_1fr]">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="bucket-credential">Credential</Label>
+                  <Select
+                    id="bucket-credential"
+                    value={newBucketCredId}
+                    onChange={(e) => setNewBucketCredId(e.target.value)}
+                    disabled={credentials.length === 0}
+                  >
+                    {credentials.length === 0 && <option value="">Primary</option>}
+                    {credentials.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}{c.primary ? " (primary)" : ""}{c.read_only ? " — read-only" : ""}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="bucket-name">New bucket name</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="bucket-name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="e.g. workstation-backups"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleCreate();
+                      }}
+                    />
+                    <Button disabled={busy || !name.trim()} onClick={() => void handleCreate()}>
+                      {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                      Create
+                    </Button>
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Lowercase letters, numbers, dots, and hyphens (3–63 characters). Identical bucket names under separate credentials remain isolated.
+              </p>
+            </CardContent>
+          </Card>
 
           {loading ? (
             <div className="grid gap-2">
               {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-11 w-full" />
+                <Skeleton key={i} className="h-12 w-full rounded-xl" />
               ))}
             </div>
           ) : buckets.length === 0 ? (
@@ -244,30 +251,38 @@ export function S3BucketsPage({ token }: Props) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Name</TableHead>
+                  <TableHead>Bucket</TableHead>
                   <TableHead className="hidden sm:table-cell">Credential</TableHead>
                   <TableHead className="hidden sm:table-cell">Created</TableHead>
-                  <TableHead className="w-[80px] text-right">Objects</TableHead>
+                  <TableHead className="w-[100px] text-right">Browse</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {buckets.map((b) => (
-                  <TableRow key={`${b.credential_id ?? "primary"}:${b.name}`} className="cursor-pointer" onClick={() => openDetail(b)}>
+                  <TableRow
+                    key={`${b.credential_id ?? "primary"}:${b.name}`}
+                    className="group cursor-pointer"
+                    onClick={() => openDetail(b)}
+                  >
                     <TableCell>
                       <span className="flex items-center gap-2.5">
-                        <span className="grid h-7 w-7 place-items-center rounded-lg bg-amber-100 text-amber-600">
-                          <Folder className="h-3.5 w-3.5" />
+                        <span className="grid h-8 w-8 place-items-center rounded-lg bg-amber-500/12 text-amber-600 dark:bg-amber-400/15 dark:text-amber-400">
+                          <Folder className="h-4 w-4" />
                         </span>
-                        <span className="font-medium">{b.name}</span>
+                        <span className="font-mono text-[13px] font-medium text-foreground">{b.name}</span>
                       </span>
                     </TableCell>
-                    <TableCell className="hidden text-muted-foreground sm:table-cell">
-                      <Badge variant="muted">{b.credential_label || "Primary"}</Badge>
+                    <TableCell className="hidden text-[13px] text-muted-foreground sm:table-cell">
+                      {b.credential_label || "Primary"}
                     </TableCell>
-                    <TableCell className="hidden text-muted-foreground sm:table-cell">
-                      <Badge variant="muted">{shortDate(b.created_at)}</Badge>
+                    <TableCell className="hidden text-[13px] text-muted-foreground tabular-nums sm:table-cell">
+                      {shortDate(b.created_at)}
                     </TableCell>
-                    <TableCell className="text-right text-muted-foreground">Open</TableCell>
+                    <TableCell className="text-right">
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors group-hover:text-primary">
+                        Objects <ArrowRight className="h-3.5 w-3.5" />
+                      </span>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -286,19 +301,21 @@ function BucketObjectsTable({ objects }: { objects: S3Object[] }) {
         <TableRow>
           <TableHead>Key</TableHead>
           <TableHead className="hidden sm:table-cell">Type</TableHead>
-          <TableHead className="w-[100px] text-right">Size</TableHead>
+          <TableHead className="w-[110px] text-right">Size</TableHead>
           <TableHead className="hidden md:table-cell">Modified</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {objects.map((o) => (
           <TableRow key={o.key}>
-            <TableCell className="max-w-[280px] truncate font-mono text-xs">{o.key}</TableCell>
-            <TableCell className="hidden sm:table-cell">
-              <Badge variant="muted">{o.mime_type || "file"}</Badge>
+            <TableCell className="max-w-[320px] truncate font-mono text-xs text-foreground">{o.key}</TableCell>
+            <TableCell className="hidden text-xs text-muted-foreground sm:table-cell">
+              {o.mime_type || "file"}
             </TableCell>
-            <TableCell className="text-right tabular-nums">{formatSize(o.size)}</TableCell>
-            <TableCell className="hidden text-muted-foreground md:table-cell">{shortDate(o.modified)}</TableCell>
+            <TableCell className="text-right text-[13px] tabular-nums">{formatSize(o.size)}</TableCell>
+            <TableCell className="hidden text-xs text-muted-foreground tabular-nums md:table-cell">
+              {shortDate(o.modified)}
+            </TableCell>
           </TableRow>
         ))}
       </TableBody>

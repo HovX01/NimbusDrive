@@ -1,5 +1,19 @@
 import { useEffect, useState } from "react";
-import { Ban, Check, ChevronLeft, ChevronRight, Loader2, MapPin, RefreshCw, Search, Send, Shield, Trash2 } from "lucide-react";
+import {
+  Ban,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  MapPin,
+  RefreshCw,
+  Search,
+  Send,
+  Shield,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
 import {
   allowCurrentIP,
   createIPGuardEntry,
@@ -12,10 +26,10 @@ import {
   type IPGuardEntry,
   type IPGuardStatus,
 } from "../api";
+import { cn } from "@/lib/utils";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Alert, AlertDescription } from "./ui/alert";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Skeleton } from "./ui/skeleton";
@@ -56,17 +70,52 @@ function isPrivateAddress(address: string): boolean {
     return false;
   }
   const lower = address.toLowerCase();
-  return lower === "::1" || lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb");
+  return (
+    lower === "::1" ||
+    lower.startsWith("fc") ||
+    lower.startsWith("fd") ||
+    lower.startsWith("fe8") ||
+    lower.startsWith("fe9") ||
+    lower.startsWith("fea") ||
+    lower.startsWith("feb")
+  );
 }
 
 const IP_LIST_PAGE_SIZE = 15;
 type IPListFilter = "all" | "pending" | "allow" | "block";
 type IPListSort = "last" | "first" | "requests" | "address";
 
-function decisionBadge(entry: IPGuardEntry) {
-  if (entry.decision === "allow") return <Badge>Allowed</Badge>;
-  if (entry.decision === "block") return <Badge className="bg-destructive text-destructive-foreground">Blocked</Badge>;
-  return <Badge variant="secondary">New — review</Badge>;
+type PendingConfirm = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+  action: () => Promise<void>;
+};
+
+function decisionIndicator(entry: IPGuardEntry) {
+  if (entry.decision === "allow") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+        Allowed
+      </span>
+    );
+  }
+  if (entry.decision === "block") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-destructive">
+        <span className="h-1.5 w-1.5 rounded-full bg-destructive" />
+        Blocked
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
+      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+      New — review
+    </span>
+  );
 }
 
 export function IPGuardSettings({ token }: { token: string }) {
@@ -84,11 +133,13 @@ export function IPGuardSettings({ token }: { token: string }) {
   const [botTokenText, setBotTokenText] = useState("");
   const [botChatText, setBotChatText] = useState("");
   const [botAPIText, setBotAPIText] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [listQuery, setListQuery] = useState("");
   const [listFilter, setListFilter] = useState<IPListFilter>("all");
   const [listSort, setListSort] = useState<IPListSort>("last");
   const [listPage, setListPage] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmState, setConfirmState] = useState<PendingConfirm | null>(null);
 
   async function refresh() {
     const s = await fetchIPGuardSettings(token);
@@ -108,12 +159,10 @@ export function IPGuardSettings({ token }: { token: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  // Reset to the first page whenever the view changes.
   useEffect(() => {
     setListPage(0);
   }, [listQuery, listFilter, listSort]);
 
-  // Keep selection within entries that still exist after a refresh.
   useEffect(() => {
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev;
@@ -139,16 +188,31 @@ export function IPGuardSettings({ token }: { token: string }) {
   }
 
   async function onDecision(entry: IPGuardEntry, decision: "allow" | "block") {
-    await run(entry.id, async () => {
-      await setIPGuardDecision(token, entry.id, decision);
-    }, decision === "allow" ? `${entry.address} allowed — keep normal.` : `${entry.address} blocked.`);
+    await run(
+      entry.id,
+      async () => {
+        await setIPGuardDecision(token, entry.id, decision);
+      },
+      decision === "allow" ? `${entry.address} allowed.` : `${entry.address} blocked.`,
+    );
   }
 
-  async function onDelete(entry: IPGuardEntry) {
-    if (!window.confirm(`Remove ${entry.address}? If it connects again it will be reported as new.`)) return;
-    await run(entry.id, async () => {
-      await deleteIPGuardEntry(token, entry.id);
-    }, `${entry.address} removed.`);
+  function requestDelete(entry: IPGuardEntry) {
+    setConfirmState({
+      title: `Remove ${entry.address}?`,
+      message: "If this IP connects again it will be reported as new.",
+      confirmLabel: "Remove",
+      danger: true,
+      action: async () => {
+        await run(
+          entry.id,
+          async () => {
+            await deleteIPGuardEntry(token, entry.id);
+          },
+          `${entry.address} removed.`,
+        );
+      },
+    });
   }
 
   const settingsDirty =
@@ -156,18 +220,17 @@ export function IPGuardSettings({ token }: { token: string }) {
     (selectedMode !== status.mode ||
       trustedText !== status.trusted_proxies.join(", ") ||
       selectedAlertDest !== status.alert_dest ||
-      (selectedAlertDest === "custom" && alertChatIDText.trim() !== (status.alert_chat_id ? String(status.alert_chat_id) : "")) ||
+      (selectedAlertDest === "custom" &&
+        alertChatIDText.trim() !== (status.alert_chat_id ? String(status.alert_chat_id) : "")) ||
       botTokenText.trim() !== "" ||
       botChatText !== (status.alert_bot_chat_id ?? "") ||
       botAPIText !== (status.alert_bot_api_url ?? ""));
 
-  async function onSaveSettings() {
-    if (!status) return;
-    if (selectedMode === "enforce" && status.mode !== "enforce") {
-      const own = status.current_ip && status.current_ip !== "127.0.0.1" && status.current_ip !== "::1" ? ` Your current IP (${status.current_ip}) is not whitelisted yet — allow it first, or you will be blocked.` : "";
-      if (!window.confirm(`Turn on Enforce mode? Only allowed IPs can use the API after this.${own}`)) return;
-    }
-    const proxies = trustedText.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+  async function commitSaveSettings() {
+    const proxies = trustedText
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
     let alertChatID: number | undefined;
     if (selectedAlertDest === "custom") {
       alertChatID = Number(alertChatIDText.trim());
@@ -176,36 +239,73 @@ export function IPGuardSettings({ token }: { token: string }) {
         return;
       }
     }
-    await run("ui-settings", async () => {
-      await saveIPGuardSettings(token, {
-        mode: selectedMode,
-        alert_dest: selectedAlertDest,
-        alert_chat_id: alertChatID,
-        alert_bot_token: botTokenText.trim() || undefined,
-        alert_bot_chat_id: botChatText.trim(),
-        alert_bot_api_url: botAPIText.trim(),
-        trusted_proxies: proxies,
-      });
-    }, "IP guard settings saved — applied immediately, no restart needed.");
+    await run(
+      "ui-settings",
+      async () => {
+        await saveIPGuardSettings(token, {
+          mode: selectedMode,
+          alert_dest: selectedAlertDest,
+          alert_chat_id: alertChatID,
+          alert_bot_token: botTokenText.trim() || undefined,
+          alert_bot_chat_id: botChatText.trim(),
+          alert_bot_api_url: botAPIText.trim(),
+          trusted_proxies: proxies,
+        });
+      },
+      "IP guard settings saved — applied immediately, no restart needed.",
+    );
     setBotTokenText("");
   }
 
-  async function onResetSettings() {
-    if (!window.confirm("Clear the UI-saved IP guard settings and go back to the environment values?")) return;
-    await run("ui-reset", async () => {
-      await saveIPGuardSettings(token, { reset: true });
-    }, "Reset to environment values.");
+  function onSaveSettings() {
+    if (!status) return;
+    if (selectedMode === "enforce" && status.mode !== "enforce") {
+      const own =
+        status.current_ip && status.current_ip !== "127.0.0.1" && status.current_ip !== "::1"
+          ? ` Your current IP (${status.current_ip}) is not whitelisted yet — allow it first, or you will be blocked.`
+          : "";
+      setConfirmState({
+        title: "Turn on Enforce mode?",
+        message: `Only allowed IPs can use the API after this.${own}`,
+        confirmLabel: "Enable Enforce",
+        danger: true,
+        action: commitSaveSettings,
+      });
+      return;
+    }
+    void commitSaveSettings();
+  }
+
+  function requestResetSettings() {
+    setConfirmState({
+      title: "Reset IP guard settings?",
+      message: "This clears UI-saved IP guard settings and restores environment defaults.",
+      confirmLabel: "Reset",
+      danger: true,
+      action: async () => {
+        await run(
+          "ui-reset",
+          async () => {
+            await saveIPGuardSettings(token, { reset: true });
+          },
+          "Reset to environment values.",
+        );
+      },
+    });
   }
 
   async function onAddManual(decision: "allow" | "block") {
-    await run("manual", async () => {
-      await createIPGuardEntry(token, manualAddress.trim(), decision, manualLabel.trim());
-      setManualAddress("");
-      setManualLabel("");
-    }, decision === "allow" ? "IP/network allowed." : "IP/network blocked.");
+    await run(
+      "manual",
+      async () => {
+        await createIPGuardEntry(token, manualAddress.trim(), decision, manualLabel.trim());
+        setManualAddress("");
+        setManualLabel("");
+      },
+      decision === "allow" ? "IP/network allowed." : "IP/network blocked.",
+    );
   }
 
-  // --- IP list view: search / filter / sort / paginate / bulk-select ---
   const allEntries = status?.entries ?? [];
   const listCounts: Record<IPListFilter, number> = {
     all: allEntries.length,
@@ -219,8 +319,9 @@ export function IPGuardSettings({ token }: { token: string }) {
     .filter(
       (e) =>
         !queryLower ||
-        [e.address, e.label, e.city, e.region, e.country_name, e.country_code, e.asn, e.asn_org, e.last_path]
-          .some((v) => v?.toLowerCase().includes(queryLower)),
+        [e.address, e.label, e.city, e.region, e.country_name, e.country_code, e.asn, e.asn_org, e.last_path].some(
+          (v) => v?.toLowerCase().includes(queryLower),
+        ),
     )
     .sort((a, b) => {
       switch (listSort) {
@@ -257,453 +358,643 @@ export function IPGuardSettings({ token }: { token: string }) {
     });
   }
 
-  async function onBulk(action: "allow" | "block" | "delete") {
+  function requestBulk(action: "allow" | "block" | "delete") {
     const ids = [...selectedIds];
     if (ids.length === 0) return;
     const label = action === "delete" ? "Remove" : action === "allow" ? "Allow" : "Block";
-    if (!window.confirm(`${label} ${ids.length} selected IP${ids.length > 1 ? "s" : ""}?`)) return;
-    await run("bulk", async () => {
-      for (const id of ids) {
-        if (action === "delete") await deleteIPGuardEntry(token, id);
-        else await setIPGuardDecision(token, id, action);
-      }
-      setSelectedIds(new Set());
-    }, `${ids.length} IP${ids.length > 1 ? "s" : ""} ${label.toLowerCase()}ed.`);
+    setConfirmState({
+      title: `${label} ${ids.length} selected IP${ids.length > 1 ? "s" : ""}?`,
+      message:
+        action === "delete"
+          ? "Selected IP records will be removed from the whitelist log."
+          : `All ${ids.length} selected entries will be marked as ${action === "allow" ? "allowed" : "blocked"}.`,
+      confirmLabel: label,
+      danger: action !== "allow",
+      action: async () => {
+        await run(
+          "bulk",
+          async () => {
+            for (const id of ids) {
+              if (action === "delete") await deleteIPGuardEntry(token, id);
+              else await setIPGuardDecision(token, id, action);
+            }
+            setSelectedIds(new Set());
+          },
+          `${ids.length} IP${ids.length > 1 ? "s" : ""} ${label.toLowerCase()}ed.`,
+        );
+      },
+    });
   }
 
   if (loading) {
-    return <Skeleton className="h-40 w-full max-w-3xl" />;
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-44 w-full rounded-2xl" />
+        <Skeleton className="h-56 w-full rounded-2xl" />
+      </div>
+    );
   }
 
-  const modeText =
-    status?.mode === "enforce"
-      ? "Enforce: only allowed IPs can use the API. New IPs are still reported to Telegram."
-      : status?.mode === "off"
-        ? "Off: IP checking is disabled. Turn it back on here anytime — settings save to the server, no restart or .env edit needed."
-        : "Monitor: new IPs are sent to your Telegram and kept working until you block them. Normal traffic is never interrupted.";
-
   return (
-    <Card className="min-w-0 max-w-3xl">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Shield className="h-5 w-5" /> IP whitelist
-          {status?.pending_count ? <Badge variant="secondary">{status.pending_count} new</Badge> : null}
-          {status && (
-            <Badge
-              variant={status.mode === "off" ? "muted" : "secondary"}
-              className={status.mode === "enforce" ? "bg-destructive text-destructive-foreground" : undefined}
-            >
-              {status.mode}
-            </Badge>
+    <div className="space-y-8">
+      {(error || message) && (
+        <div className="space-y-2">
+          {error && (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
           )}
-        </CardTitle>
-        <CardDescription>
-          {modeText} New IPs are reported via Telegram ({status?.alert_channel ?? "not configured"}
-          {status?.alert_configured ? ", configured" : ", not configured — alerts only appear here"}). Allow means
-          “keep normal”; Block rejects that IP.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="grid gap-3">
-        {error && (
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-        {message && (
-          <Alert>
-            <AlertDescription>{message}</AlertDescription>
-          </Alert>
-        )}
+          {message && (
+            <Alert>
+              <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <AlertDescription>{message}</AlertDescription>
+            </Alert>
+          )}
+        </div>
+      )}
 
-        {status && (
-          <div className="grid gap-1 text-sm text-muted-foreground">
-            <span>
-              Your current IP: <code className="font-mono text-foreground">{status.current_ip ?? "unknown"}</code>
-              {fmtGeo(status.current_geo) && <> — {fmtGeo(status.current_geo)}</>}
-            </span>
-            {status.geo_ready && (
-              <span>IP geolocation by DB-IP (CC BY 4.0) via ip2geo — databases update monthly.</span>
-            )}
-            {status.env_allow.length > 0 && (
-              <span>
-                Always allowed (env <code>NIMBUS_IP_ALLOWLIST</code>): <code className="font-mono">{status.env_allow.join(", ")}</code>
-              </span>
-            )}
-            {status.env_block.length > 0 && (
-              <span>
-                Always blocked (env <code>NIMBUS_IP_BLOCKLIST</code>): <code className="font-mono">{status.env_block.join(", ")}</code>
-              </span>
-            )}
+      {/* Section 1: IP Guard Policy */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 font-display text-base font-bold tracking-tight text-foreground">
+              <Shield className="h-4 w-4 text-primary" />
+              IP Guard Protection
+            </h2>
+            <p className="mt-0.5 text-[13px] text-muted-foreground">
+              Monitor or restrict API access by client IP and route new-IP (#IPBLOCK) and successful-login (#LOGIN) alerts to Telegram.
+            </p>
           </div>
-        )}
+          {status && (
+            <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+              {status.pending_count ? (
+                <>
+                  <span className="text-amber-600 dark:text-amber-400 tabular-nums">{status.pending_count} new</span>
+                  <span aria-hidden>·</span>
+                </>
+              ) : null}
+              <span
+                className={
+                  status.mode === "enforce"
+                    ? "font-semibold capitalize text-destructive"
+                    : status.mode === "monitor"
+                      ? "font-semibold capitalize text-primary"
+                      : "capitalize text-muted-foreground"
+                }
+              >
+                {status.mode}
+              </span>
+            </div>
+          )}
+        </div>
 
         {status && (
-          <div className="grid gap-3 rounded-xl border p-3.5">
-            <div className="grid gap-2">
-              <span className="flex flex-wrap items-center gap-2">
-                <Label>Mode</Label>
-                <Badge variant="secondary">
-                  {status.mode_source === "ui" ? "saved from this UI" : `environment (${status.env_mode})`}
-                </Badge>
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {(["monitor", "enforce", "off"] as const).map((m) => (
-                  <Button
-                    key={m}
-                    size="sm"
-                    variant={selectedMode === m ? "default" : "outline"}
-                    disabled={busyId != null}
-                    onClick={() => setSelectedMode(m)}
-                  >
-                    {selectedMode === m && <Check className="mr-1 h-4 w-4" />}
-                    {m === "monitor" ? "Monitor (alert only)" : m === "enforce" ? "Enforce (whitelist only)" : "Off"}
-                  </Button>
-                ))}
+          <div className="overflow-hidden rounded-2xl border border-border bg-card">
+            <div className="divide-y divide-border/70">
+              {/* Current session summary */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/25 px-5 py-3 text-xs text-muted-foreground">
+                <span>
+                  Current IP:{" "}
+                  <code className="font-mono font-semibold text-foreground">{status.current_ip ?? "unknown"}</code>
+                  {fmtGeo(status.current_geo) && <> · {fmtGeo(status.current_geo)}</>}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  disabled={busyId != null}
+                  onClick={() =>
+                    void run(
+                      "current",
+                      async () => {
+                        await allowCurrentIP(token);
+                      },
+                      "Your current IP is allowed.",
+                    )
+                  }
+                >
+                  {busyId === "current" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                  Allow current IP
+                </Button>
               </div>
-              {selectedMode === "enforce" && status.mode !== "enforce" && (
-                <Alert variant="destructive">
-                  <AlertDescription>
-                    Enforce blocks every IP that is not allowed — including your current IP ({status.current_ip ?? "unknown"}) unless you allow it first below.
-                  </AlertDescription>
-                </Alert>
-              )}
-            </div>
-            <div className="grid gap-1.5">
-              <span className="flex flex-wrap items-center gap-2">
-                <Label htmlFor="ip-trusted-proxies">Trusted proxies</Label>
-                <Badge variant="secondary">
-                  {status.trusted_proxies_source === "ui"
-                    ? "saved from this UI"
-                    : status.trusted_proxies_source === "environment"
-                      ? "environment"
-                      : "defaults (loopback + private)"}
-                </Badge>
-              </span>
-              <Textarea
-                id="ip-trusted-proxies"
-                rows={2}
-                value={trustedText}
-                onChange={(e) => setTrustedText(e.target.value)}
-                placeholder="127.0.0.1, ::1, 172.16.0.0/12"
-                className="font-mono text-xs"
-                disabled={busyId != null}
-              />
-              <p className="text-xs text-muted-foreground">
-                Only these peers may supply <code>X-Forwarded-For</code> / <code>X-Real-IP</code> (comma-separated IPs/CIDRs).
-                Clear the field to trust nobody. Leave it as shown to keep the current list.
-              </p>
-            </div>
-            <div className="grid gap-2">
-              <span className="flex flex-wrap items-center gap-2">
-                <Label>Alert destination</Label>
-                <Badge variant="secondary">
-                  {status.alert_dest_source === "ui" ? "saved from this UI" : "environment / default"}
-                </Badge>
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {(
-                  [
-                    { value: "storage", label: "Storage group (default)" },
-                    { value: "saved", label: "Saved Messages" },
-                    { value: "bot", label: "Bot chat" },
-                    { value: "custom", label: "Custom group" },
-                  ] as const
-                ).map((d) => (
-                  <Button
-                    key={d.value}
-                    size="sm"
-                    variant={selectedAlertDest === d.value ? "default" : "outline"}
-                    disabled={busyId != null}
-                    title={d.value === "bot" && !status.alert_bot_configured ? "Fill the bot token + chat ID below, then Save with Bot chat selected" : undefined}
-                    onClick={() => setSelectedAlertDest(d.value)}
-                  >
-                    {selectedAlertDest === d.value && <Check className="mr-1 h-4 w-4" />}
-                    {d.label}
-                  </Button>
-                ))}
-              </div>
-              {selectedAlertDest === "custom" && (
-                <div className="grid gap-1.5">
-                  <Label htmlFor="ip-alert-chat-id">Group/channel chat ID</Label>
-                  <Input
-                    id="ip-alert-chat-id"
-                    value={alertChatIDText}
-                    onChange={(e) => setAlertChatIDText(e.target.value)}
-                    placeholder="-1001234567890 or 1234567890"
-                    className="font-mono text-xs"
-                    disabled={busyId != null}
-                  />
+
+              {/* Row 1: Protection Mode */}
+              <div className="grid gap-3 px-5 py-4 sm:grid-cols-[200px_minmax(0,1fr)] sm:items-center">
+                <div>
+                  <p className="text-sm font-medium text-foreground">Mode</p>
                   <p className="text-xs text-muted-foreground">
-                    Any group, channel, or user this Telegram account can see. Bot-style <code>-100…</code> IDs are accepted.
-                    Alerts are tagged <code>#IPBLOCK</code> (new IPs) and <code>#LOGIN</code> (successful logins) with Phnom Penh time.
+                    {status.mode_source === "ui" ? "Saved in UI" : `Env (${status.env_mode})`}
                   </p>
                 </div>
-              )}
-              {selectedAlertDest === "storage" && (
-                <p className="text-xs text-muted-foreground">
-                  Alerts post as text into the Nimbus Storage channel — the same group your files are stored in. No env config needed.
-                </p>
-              )}
-            </div>
-            <div className="grid gap-2">
-              <span className="flex flex-wrap items-center gap-2">
-                <Label>Bot chat (optional)</Label>
-                <Badge variant="secondary">{status.alert_bot_configured ? "configured" : "not configured"}</Badge>
-              </span>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="ip-bot-token">Bot token</Label>
-                  <Input
-                    id="ip-bot-token"
-                    type="password"
-                    autoComplete="off"
-                    value={botTokenText}
-                    onChange={(e) => setBotTokenText(e.target.value)}
-                    placeholder={status.alert_bot_configured ? "Configured — leave empty to keep" : "123456:ABC… from @BotFather"}
-                    className="font-mono text-xs"
-                    disabled={busyId != null}
-                  />
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="ip-bot-chat">Bot chat ID</Label>
-                  <Input
-                    id="ip-bot-chat"
-                    value={botChatText}
-                    onChange={(e) => setBotChatText(e.target.value)}
-                    placeholder="-1001234567890"
-                    className="font-mono text-xs"
-                    disabled={busyId != null}
-                  />
+                <div className="space-y-2.5">
+                  <div className="inline-flex flex-wrap rounded-xl border border-border bg-muted/45 p-1">
+                    {(
+                      [
+                        { id: "monitor", label: "Monitor" },
+                        { id: "enforce", label: "Enforce" },
+                        { id: "off", label: "Off" },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={busyId != null}
+                        onClick={() => setSelectedMode(m.id)}
+                        className={cn(
+                          "rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors",
+                          selectedMode === m.id
+                            ? m.id === "enforce"
+                              ? "bg-destructive text-destructive-foreground shadow-2xs"
+                              : "bg-card text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {selectedMode === "enforce"
+                      ? "Only whitelisted IPs may access the API. Make sure your current IP is allowed first."
+                      : selectedMode === "off"
+                        ? "IP checks are disabled; no traffic is logged or blocked."
+                        : "New IPs are logged and reported to Telegram without interrupting traffic."}
+                  </p>
                 </div>
               </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="ip-bot-api">Bot API base URL</Label>
-                <Input
-                  id="ip-bot-api"
-                  value={botAPIText}
-                  onChange={(e) => setBotAPIText(e.target.value)}
-                  placeholder="https://api.telegram.org"
-                  className="font-mono text-xs"
-                  disabled={busyId != null}
-                />
+
+              {/* Row 2: Alert Destination */}
+              <div className="grid gap-3 px-5 py-4 sm:grid-cols-[200px_minmax(0,1fr)] sm:items-start">
+                <div>
+                  <p className="text-sm font-medium text-foreground">Alert destination</p>
+                  <p className="text-xs text-muted-foreground">
+                    {status.alert_channel ?? "Not configured"}
+                  </p>
+                </div>
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { value: "storage", label: "Storage group" },
+                        { value: "saved", label: "Saved Messages" },
+                        { value: "bot", label: "Bot chat" },
+                        { value: "custom", label: "Custom group" },
+                      ] as const
+                    ).map((d) => (
+                      <button
+                        key={d.value}
+                        type="button"
+                        disabled={busyId != null}
+                        onClick={() => setSelectedAlertDest(d.value)}
+                        className={cn(
+                          "rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
+                          selectedAlertDest === d.value
+                            ? "border-primary/40 bg-primary/10 text-primary"
+                            : "border-border bg-background text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {selectedAlertDest === "custom" && (
+                    <div className="grid max-w-sm gap-1.5">
+                      <Label htmlFor="ip-alert-chat-id" className="text-xs">
+                        Group/channel chat ID
+                      </Label>
+                      <Input
+                        id="ip-alert-chat-id"
+                        value={alertChatIDText}
+                        onChange={(e) => setAlertChatIDText(e.target.value)}
+                        placeholder="-1001234567890"
+                        className="h-9 font-mono text-xs"
+                        disabled={busyId != null}
+                      />
+                    </div>
+                  )}
+
+                  {selectedAlertDest === "bot" && (
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <div className="grid gap-1">
+                        <Label htmlFor="ip-bot-token-inline" className="text-xs">
+                          Bot token
+                        </Label>
+                        <Input
+                          id="ip-bot-token-inline"
+                          type="password"
+                          autoComplete="off"
+                          value={botTokenText}
+                          onChange={(e) => setBotTokenText(e.target.value)}
+                          placeholder={status.alert_bot_configured ? "Configured — leave empty" : "123456:ABC…"}
+                          className="h-9 font-mono text-xs"
+                          disabled={busyId != null}
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <Label htmlFor="ip-bot-chat-inline" className="text-xs">
+                          Bot chat ID
+                        </Label>
+                        <Input
+                          id="ip-bot-chat-inline"
+                          value={botChatText}
+                          onChange={(e) => setBotChatText(e.target.value)}
+                          placeholder="-1001234567890"
+                          className="h-9 font-mono text-xs"
+                          disabled={busyId != null}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
-              <p className="text-xs text-muted-foreground">
-                Used when the destination is Bot chat. The token is stored encrypted in the database and never shown again;
-                leave it empty to keep the saved one. Env <code>NIMBUS_IP_ALERT_*</code> remains only as the initial fallback.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" disabled={busyId != null || !settingsDirty} onClick={() => void onSaveSettings()}>
-                {busyId === "ui-settings" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                Save settings
-              </Button>
-              {(status.mode_source === "ui" || status.trusted_proxies_source === "ui" || status.alert_dest_source === "ui") && (
-                <Button size="sm" variant="ghost" disabled={busyId != null} onClick={() => void onResetSettings()}>
-                  Reset to environment
-                </Button>
-              )}
+
+              {/* Row 3: Collapsible Advanced Proxy & Bot Settings */}
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={showAdvanced}
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-5 py-3 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/35 hover:text-foreground"
+                >
+                  <span className="flex items-center gap-2">
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    Advanced proxy &amp; bot API settings
+                  </span>
+                  <ChevronDown className={cn("h-4 w-4 transition-transform", showAdvanced && "rotate-180")} />
+                </button>
+                {showAdvanced && (
+                  <div className="space-y-4 border-t border-border/60 bg-muted/20 px-5 py-4">
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="ip-trusted-proxies" className="text-xs">
+                        Trusted proxies (comma-separated IPs/CIDRs for X-Forwarded-For)
+                      </Label>
+                      <Textarea
+                        id="ip-trusted-proxies"
+                        rows={2}
+                        value={trustedText}
+                        onChange={(e) => setTrustedText(e.target.value)}
+                        placeholder="127.0.0.1, ::1, 172.16.0.0/12"
+                        className="bg-background font-mono text-xs"
+                        disabled={busyId != null}
+                      />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="ip-bot-api" className="text-xs">
+                        Bot API base URL
+                      </Label>
+                      <Input
+                        id="ip-bot-api"
+                        value={botAPIText}
+                        onChange={(e) => setBotAPIText(e.target.value)}
+                        placeholder="https://api.telegram.org"
+                        className="h-9 bg-background font-mono text-xs"
+                        disabled={busyId != null}
+                      />
+                    </div>
+                    {(status.env_allow.length > 0 || status.env_block.length > 0) && (
+                      <div className="space-y-1 text-xs text-muted-foreground">
+                        {status.env_allow.length > 0 && (
+                          <p>
+                            Env allowlist: <code className="font-mono text-foreground">{status.env_allow.join(", ")}</code>
+                          </p>
+                        )}
+                        {status.env_block.length > 0 && (
+                          <p>
+                            Env blocklist: <code className="font-mono text-foreground">{status.env_block.join(", ")}</code>
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Footer Action Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/25 px-5 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" disabled={busyId != null || !settingsDirty} onClick={onSaveSettings}>
+                    {busyId === "ui-settings" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    Save policy
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busyId != null}
+                    onClick={() =>
+                      void run(
+                        "test",
+                        async () => {
+                          await testIPGuardAlert(token);
+                        },
+                        "Test alert sent — check your Telegram.",
+                      )
+                    }
+                  >
+                    {busyId === "test" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                    Send test alert
+                  </Button>
+                </div>
+                {(status.mode_source === "ui" ||
+                  status.trusted_proxies_source === "ui" ||
+                  status.alert_dest_source === "ui") && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-xs text-muted-foreground"
+                    disabled={busyId != null}
+                    onClick={requestResetSettings}
+                  >
+                    Reset to env
+                  </Button>
+                )}
+              </div>
             </div>
           </div>
         )}
+      </section>
 
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={busyId != null} onClick={() => void run("current", async () => { await allowCurrentIP(token); }, "Your current IP is allowed.")}>
-            {busyId === "current" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}
-            Allow my current IP
-          </Button>
-          <Button size="sm" variant="outline" disabled={busyId != null} onClick={() => void run("test", async () => { await testIPGuardAlert(token); }, "Test alert sent — check your Telegram.")}>
-            {busyId === "test" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
-            Send test alert
-          </Button>
-          <Button size="sm" variant="ghost" disabled={busyId != null} onClick={() => void run("refresh", refresh)}>
-            <RefreshCw className={`mr-2 h-4 w-4 ${busyId === "refresh" ? "animate-spin" : ""}`} /> Refresh
+      {/* Section 2: Observed & Whitelisted IPs */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="font-display text-base font-bold tracking-tight text-foreground">
+              Observed &amp; Whitelisted IPs
+            </h2>
+            <p className="mt-0.5 text-[13px] text-muted-foreground">
+              Clients with successful API requests plus manual allow/block rules. Successful logins also send a #LOGIN Telegram alert with the client IP (once per IP per 5 minutes; loopback excluded).
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-8 text-xs"
+            disabled={busyId != null}
+            onClick={() => void run("refresh", refresh)}
+          >
+            <RefreshCw className={cn("h-3.5 w-3.5", busyId === "refresh" && "animate-spin")} />
+            Refresh
           </Button>
         </div>
 
-        <p className="text-xs text-muted-foreground">
-          Listed here: IPs with at least one successful call, plus anything you manually allow/block. IPs that only
-          fail (e.g. repeated 401s) are not listed, but bursts of 10+ failures send a Telegram alert.
-          Successful logins also send a <code>#LOGIN</code> Telegram alert with the client IP (once per IP per 5 minutes; loopback excluded).
-        </p>
-        {!status || status.entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No successful IPs yet. The first successful API call from a new IP will appear here and be sent to your Telegram.</p>
-        ) : (
-          <div className="grid gap-3">
-            <div className="grid gap-2">
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <div className="relative flex-1">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={listQuery}
-                    onChange={(e) => setListQuery(e.target.value)}
-                    placeholder="Search IP, label, city, ASN…"
-                    className="pl-8"
-                    aria-label="Search IPs"
-                  />
-                </div>
-                <select
-                  value={listSort}
-                  onChange={(e) => setListSort(e.target.value as IPListSort)}
-                  className="h-9 rounded-md border border-input bg-background px-2 text-sm"
-                  aria-label="Sort IPs"
-                >
-                  <option value="last">Last seen</option>
-                  <option value="first">First seen</option>
-                  <option value="requests">Most requests</option>
-                  <option value="address">IP address</option>
-                </select>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    { v: "all" as const, label: "All" },
-                    { v: "pending" as const, label: "New" },
-                    { v: "allow" as const, label: "Allowed" },
-                    { v: "block" as const, label: "Blocked" },
-                  ]
-                ).map((f) => (
-                  <Button
-                    key={f.v}
-                    size="sm"
-                    variant={listFilter === f.v ? "default" : "outline"}
-                    disabled={busyId != null}
-                    onClick={() => setListFilter(f.v)}
-                  >
-                    {f.label} ({listCounts[f.v]})
-                  </Button>
-                ))}
-                {pagedEntries.length > 0 && (
-                  <label className="ml-1 flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={pageAllSelected}
-                      onChange={toggleSelectPage}
-                      className="h-4 w-4 accent-primary"
-                      aria-label="Select this page"
+        <div className="overflow-hidden rounded-2xl border border-border bg-card">
+          <div className="divide-y divide-border/70">
+            {/* Filter & Search Toolbar */}
+            {status && status.entries.length > 0 && (
+              <div className="space-y-3 p-4">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={listQuery}
+                      onChange={(e) => setListQuery(e.target.value)}
+                      placeholder="Search IP, label, city, or ASN…"
+                      className="h-9 pl-8 text-xs"
+                      aria-label="Search IPs"
                     />
-                    Select page
-                  </label>
-                )}
-              </div>
-              {selectedIds.size > 0 && (
-                <div className="flex flex-wrap items-center gap-2 rounded-xl bg-muted/50 px-3 py-2">
-                  <span className="text-sm font-medium">{selectedIds.size} selected</span>
-                  <Button size="sm" variant="outline" disabled={busyId != null} onClick={() => void onBulk("allow")}>
-                    <Check className="mr-1 h-4 w-4" /> Allow
-                  </Button>
-                  <Button size="sm" variant="destructive" disabled={busyId != null} onClick={() => void onBulk("block")}>
-                    <Ban className="mr-1 h-4 w-4" /> Block
-                  </Button>
-                  <Button size="sm" variant="ghost" disabled={busyId != null} onClick={() => void onBulk("delete")}>
-                    <Trash2 className="mr-1 h-4 w-4 text-destructive" /> Delete
-                  </Button>
-                  <Button size="sm" variant="ghost" disabled={busyId != null} onClick={() => setSelectedIds(new Set())}>
-                    Clear
-                  </Button>
+                  </div>
+                  <div className="relative shrink-0">
+                    <select
+                      value={listSort}
+                      onChange={(e) => setListSort(e.target.value as IPListSort)}
+                      className="h-9 w-full appearance-none rounded-xl border border-border bg-background pl-3 pr-8 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-auto"
+                      aria-label="Sort IPs"
+                    >
+                      <option value="last">Sort: Last seen</option>
+                      <option value="first">Sort: First seen</option>
+                      <option value="requests">Sort: Requests</option>
+                      <option value="address">Sort: IP address</option>
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                  </div>
                 </div>
-              )}
-            </div>
-            {filteredEntries.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No IPs match this filter{listQuery.trim() ? ` for “${listQuery.trim()}”` : ""}.</p>
-            ) : (
-              <div className="grid gap-2">
-                {pagedEntries.map((entry) => (
-                  <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-3">
-                    <span className="flex min-w-0 items-start gap-2.5">
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex flex-wrap rounded-xl border border-border bg-muted/45 p-1">
+                    {(
+                      [
+                        { v: "all" as const, label: "All" },
+                        { v: "pending" as const, label: "New" },
+                        { v: "allow" as const, label: "Allowed" },
+                        { v: "block" as const, label: "Blocked" },
+                      ]
+                    ).map((f) => (
+                      <button
+                        key={f.v}
+                        type="button"
+                        disabled={busyId != null}
+                        onClick={() => setListFilter(f.v)}
+                        className={cn(
+                          "rounded-lg px-2.5 py-1 text-xs font-medium tabular-nums transition-colors",
+                          listFilter === f.v
+                            ? "bg-card text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {f.label} ({listCounts[f.v]})
+                      </button>
+                    ))}
+                  </div>
+
+                  {pagedEntries.length > 0 && (
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                       <input
                         type="checkbox"
-                        checked={selectedIds.has(entry.id)}
-                        onChange={() => toggleSelect(entry.id)}
-                        className="mt-1 h-4 w-4 shrink-0 accent-primary"
-                        aria-label={`Select ${entry.address}`}
+                        checked={pageAllSelected}
+                        onChange={toggleSelectPage}
+                        className="h-3.5 w-3.5 accent-primary"
+                        aria-label="Select this page"
                       />
-                      <span className="grid min-w-0 gap-0.5">
-                  <span className="flex flex-wrap items-center gap-2">
-                    <code className="font-mono text-sm font-semibold">{entry.address}</code>
-                    {decisionBadge(entry)}
-                    {entry.label && <span className="text-xs text-muted-foreground">{entry.label}</span>}
-                  </span>
-                  <small className="truncate text-xs text-muted-foreground">
-                    First {fmtDateTime(entry.first_seen_at)} · Last {fmtDateTime(entry.last_seen_at)} · {entry.request_count} requests
-                    {outcomeText(entry) ? ` · ${outcomeText(entry)}` : ""}
-                    {entry.last_path ? ` · ${entry.last_path}` : ""}
-                  </small>
-                  {entry.last_user_agent && <small className="truncate text-xs text-muted-foreground">{entry.last_user_agent}</small>}
-                  {fmtGeo(entry) ? (
-                    <small className="flex items-center gap-1 truncate text-xs text-muted-foreground">
-                      <MapPin className="h-3 w-3 shrink-0" /> {fmtGeo(entry)}
-                    </small>
-                  ) : (
-                    isPrivateAddress(entry.address) && (
-                      <small className="text-xs text-muted-foreground">Private network</small>
-                    )
+                      Select page
+                    </label>
                   )}
-                      </span>
-                    </span>
-                    <span className="flex items-center gap-1.5">
-                  {entry.decision !== "allow" && (
-                    <Button size="sm" variant="outline" disabled={busyId === entry.id} onClick={() => void onDecision(entry, "allow")}>
-                      <Check className="mr-1 h-4 w-4" /> Keep / Allow
+                </div>
+
+                {selectedIds.size > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl bg-muted/50 px-3 py-2">
+                    <span className="text-xs font-medium tabular-nums">{selectedIds.size} selected</span>
+                    <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busyId != null} onClick={() => requestBulk("allow")}>
+                      <Check className="h-3.5 w-3.5" /> Allow
                     </Button>
-                  )}
-                  {entry.decision !== "block" && (
-                    <Button size="sm" variant="destructive" disabled={busyId === entry.id} onClick={() => void onDecision(entry, "block")}>
-                      <Ban className="mr-1 h-4 w-4" /> Block
+                    <Button size="sm" variant="destructive" className="h-7 text-xs" disabled={busyId != null} onClick={() => requestBulk("block")}>
+                      <Ban className="h-3.5 w-3.5" /> Block
                     </Button>
-                  )}
-                      <Button size="sm" variant="ghost" disabled={busyId === entry.id} onClick={() => void onDelete(entry)}>
-                        <Trash2 className="h-4 w-4 text-destructive" />
-                      </Button>
-                    </span>
+                    <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive" disabled={busyId != null} onClick={() => requestBulk("delete")}>
+                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                    </Button>
+                    <Button size="sm" variant="ghost" className="ml-auto h-7 text-xs" disabled={busyId != null} onClick={() => setSelectedIds(new Set())}>
+                      Clear
+                    </Button>
                   </div>
-                ))}
+                )}
               </div>
             )}
+
+            {/* Hairline-Divided IP Entries */}
+            {!status || status.entries.length === 0 ? (
+              <p className="px-5 py-8 text-center text-sm text-muted-foreground">
+                No observed IPs yet. The first successful API request will appear here.
+              </p>
+            ) : filteredEntries.length === 0 ? (
+              <p className="px-5 py-8 text-center text-sm text-muted-foreground">
+                No IPs match this filter{listQuery.trim() ? ` for “${listQuery.trim()}”` : ""}.
+              </p>
+            ) : (
+              pagedEntries.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-muted/20"
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(entry.id)}
+                      onChange={() => toggleSelect(entry.id)}
+                      className="mt-1 h-4 w-4 shrink-0 accent-primary"
+                      aria-label={`Select ${entry.address}`}
+                    />
+                    <div className="grid min-w-0 gap-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="font-mono text-sm font-semibold text-foreground">{entry.address}</code>
+                        {decisionIndicator(entry)}
+                        {entry.label && <span className="text-xs text-muted-foreground">· {entry.label}</span>}
+                      </div>
+                      <p className="truncate text-xs text-muted-foreground tabular-nums">
+                        {entry.request_count.toLocaleString()} requests · Last {fmtDateTime(entry.last_seen_at)}
+                        {outcomeText(entry) ? ` · ${outcomeText(entry)}` : ""}
+                      </p>
+                      {fmtGeo(entry) ? (
+                        <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+                          <MapPin className="h-3 w-3 shrink-0" /> {fmtGeo(entry)}
+                        </p>
+                      ) : (
+                        isPrivateAddress(entry.address) && (
+                          <p className="text-xs text-muted-foreground">Private network</p>
+                        )
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {entry.decision !== "allow" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        disabled={busyId === entry.id}
+                        onClick={() => void onDecision(entry, "allow")}
+                      >
+                        <Check className="h-3.5 w-3.5" /> Allow
+                      </Button>
+                    )}
+                    {entry.decision !== "block" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 border-destructive/30 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        disabled={busyId === entry.id}
+                        onClick={() => void onDecision(entry, "block")}
+                      >
+                        <Ban className="h-3.5 w-3.5" /> Block
+                      </Button>
+                    )}
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      aria-label={`Remove ${entry.address}`}
+                      disabled={busyId === entry.id}
+                      onClick={() => requestDelete(entry)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
+
             {filteredEntries.length > IP_LIST_PAGE_SIZE && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">
+              <div className="flex items-center justify-between gap-2 px-5 py-3">
+                <span className="text-xs text-muted-foreground tabular-nums">
                   Page {safePage + 1} of {totalPages} · {filteredEntries.length} IPs
                 </span>
                 <div className="flex gap-1.5">
-                  <Button size="sm" variant="outline" disabled={busyId != null || safePage === 0} onClick={() => setListPage(safePage - 1)}>
-                    <ChevronLeft className="mr-1 h-4 w-4" /> Prev
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs"
+                    disabled={busyId != null || safePage === 0}
+                    onClick={() => setListPage(safePage - 1)}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" /> Prev
                   </Button>
-                  <Button size="sm" variant="outline" disabled={busyId != null || safePage >= totalPages - 1} onClick={() => setListPage(safePage + 1)}>
-                    Next <ChevronRight className="ml-1 h-4 w-4" />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs"
+                    disabled={busyId != null || safePage >= totalPages - 1}
+                    onClick={() => setListPage(safePage + 1)}
+                  >
+                    Next <ChevronRight className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </div>
             )}
-          </div>
-        )}
 
-        <div className="grid gap-2 border-t pt-3">
-          <Label>Add IP or CIDR manually</Label>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Input
-              value={manualAddress}
-              onChange={(e) => setManualAddress(e.target.value)}
-              placeholder="203.0.113.7 or 192.168.1.0/24"
-              className="font-mono"
-              disabled={busyId === "manual"}
-            />
-            <Input
-              value={manualLabel}
-              onChange={(e) => setManualLabel(e.target.value)}
-              placeholder="Label (optional)"
-              disabled={busyId === "manual"}
-            />
-          </div>
-          <div className="flex gap-2">
-            <Button size="sm" disabled={busyId != null || !manualAddress.trim()} onClick={() => void onAddManual("allow")}>
-              Add as allowed
-            </Button>
-            <Button size="sm" variant="destructive" disabled={busyId != null || !manualAddress.trim()} onClick={() => void onAddManual("block")}>
-              Add as blocked
-            </Button>
+            {/* Manual IP/CIDR Footer Bar */}
+            <div className="flex flex-col gap-2 bg-muted/25 px-5 py-3.5 sm:flex-row sm:items-center">
+              <Input
+                value={manualAddress}
+                onChange={(e) => setManualAddress(e.target.value)}
+                placeholder="Add IP or CIDR (e.g. 203.0.113.7)"
+                className="h-9 flex-1 bg-background font-mono text-xs"
+                disabled={busyId === "manual"}
+              />
+              <Input
+                value={manualLabel}
+                onChange={(e) => setManualLabel(e.target.value)}
+                placeholder="Label (optional)"
+                className="h-9 bg-background text-xs sm:w-40"
+                disabled={busyId === "manual"}
+              />
+              <div className="flex shrink-0 gap-1.5">
+                <Button
+                  size="sm"
+                  className="h-9 text-xs"
+                  disabled={busyId != null || !manualAddress.trim()}
+                  onClick={() => void onAddManual("allow")}
+                >
+                  Allow
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-9 border-destructive/30 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  disabled={busyId != null || !manualAddress.trim()}
+                  onClick={() => void onAddManual("block")}
+                >
+                  Block
+                </Button>
+              </div>
+            </div>
           </div>
         </div>
-      </CardContent>
-    </Card>
+      </section>
+
+      {confirmState && (
+        <ConfirmDialog
+          title={confirmState.title}
+          message={confirmState.message}
+          confirmLabel={confirmState.confirmLabel}
+          danger={confirmState.danger}
+          onConfirm={() => {
+            const runAction = confirmState.action;
+            setConfirmState(null);
+            void runAction();
+          }}
+          onCancel={() => setConfirmState(null)}
+        />
+      )}
+    </div>
   );
 }

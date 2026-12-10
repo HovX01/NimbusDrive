@@ -38,3 +38,4 @@ Thumbs.db
 
 # local preview scratch
 web/.preview/
+.playwright-cli/

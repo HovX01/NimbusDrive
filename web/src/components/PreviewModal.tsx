@@ -16,15 +16,8 @@ import { fetchFileBlob, fetchThumbBlob, mediaStreamUrl, type Node } from "../api
 import { extOf, formatBytes, kindLabel, previewKind } from "../lib/files";
 import { cn } from "@/lib/utils";
 import { FileThumb } from "./FileThumb";
-import { Alert, AlertDescription } from "./ui/alert";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "./ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Skeleton } from "./ui/skeleton";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 
@@ -156,7 +149,7 @@ function PreviewContent({
       <div className="grid place-items-center gap-2 py-16" aria-busy="true">
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         <p className="text-sm text-muted-foreground">Loading preview…</p>
-        <Skeleton className="h-[280px] w-full max-w-[640px]" />
+        <Skeleton className="h-[280px] w-full max-w-[640px] rounded-2xl" />
       </div>
     );
   }
@@ -176,7 +169,12 @@ function PreviewContent({
     return (
       <div className="relative grid place-items-center overflow-hidden rounded-2xl bg-zinc-950">
         {thumbUrl && (
-          <img src={thumbUrl} alt="" aria-hidden className="absolute inset-0 h-full w-full scale-105 object-cover opacity-40 blur-xl" />
+          <img
+            src={thumbUrl}
+            alt=""
+            aria-hidden
+            className="absolute inset-0 h-full w-full scale-105 object-cover opacity-40 blur-xl"
+          />
         )}
         <img
           src={url}
@@ -215,7 +213,7 @@ function PreviewContent({
         {buffering && (
           <p className="flex items-center justify-center gap-2 px-2 py-1 text-xs text-zinc-400">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            {hevc ? "Loading… if blank, use Make playable (HEVC)." : "Loading from Telegram…"}
+            {hevc ? "Loading… if blank, use Make playable (HEVC)." : "Loading stream…"}
           </p>
         )}
         <video
@@ -261,7 +259,7 @@ function PreviewContent({
 
   if (kind === "text" && text !== null) {
     return (
-      <pre className="max-h-[62vh] overflow-auto whitespace-pre-wrap rounded-2xl bg-muted/60 p-5 font-mono text-[13px] leading-relaxed">
+      <pre className="max-h-[62vh] overflow-auto whitespace-pre-wrap rounded-2xl border border-border/80 bg-muted/40 p-5 font-mono text-[13px] leading-relaxed text-foreground">
         {text}
       </pre>
     );
@@ -269,7 +267,7 @@ function PreviewContent({
 
   return (
     <div className="grid justify-items-center gap-2 rounded-2xl bg-muted/50 px-6 py-12 text-center">
-      <p className="font-semibold">No inline preview for this type</p>
+      <p className="font-semibold">No inline preview for this file type</p>
       <Button onClick={onDownload}>
         <Download /> Download
       </Button>
@@ -330,14 +328,13 @@ export function PreviewModal({
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[92vh] overflow-auto sm:max-w-[880px]">
-        <DialogHeader className="flex-row items-start justify-between gap-3 space-y-0">
+        <DialogHeader className="flex-row items-start justify-between gap-3 space-y-0 pr-8">
           <div className="grid min-w-0 gap-1">
-            <Badge variant="muted" className="w-fit capitalize">
-              {kindLabel(kind)}
-            </Badge>
-            <DialogTitle className="break-words leading-snug">{node.name}</DialogTitle>
-            <p className="text-xs text-muted-foreground">
-              {formatBytes(node.size)}
+            <DialogTitle className="break-words font-display text-lg font-bold leading-snug">
+              {node.name}
+            </DialogTitle>
+            <p className="text-xs text-muted-foreground tabular-nums">
+              <span className="capitalize">{kindLabel(kind)}</span> · {formatBytes(node.size)}
               {counter ? ` · ${counter}` : ""}
             </p>
           </div>
@@ -355,7 +352,13 @@ export function PreviewModal({
               ))}
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon-sm" onClick={onDelete} aria-label="Move to trash" className="text-destructive hover:text-destructive">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={onDelete}
+                    aria-label="Move to trash"
+                    className="text-destructive hover:text-destructive"
+                  >
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </TooltipTrigger>
@@ -366,13 +369,13 @@ export function PreviewModal({
         </DialogHeader>
 
         {playlist.length > 1 && (
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-muted/50 px-2 py-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/40 px-2 py-1">
             <Button variant="ghost" size="sm" disabled={!hasPrev} onClick={() => onNavigate(index - 1)}>
-              <ChevronLeft /> Prev
+              <ChevronLeft className="h-4 w-4" /> Prev
             </Button>
-            {counter && <span className="text-xs text-muted-foreground tabular-nums">{counter}</span>}
+            {counter && <span className="text-xs font-medium text-muted-foreground tabular-nums">{counter}</span>}
             <Button variant="ghost" size="sm" disabled={!hasNext} onClick={() => onNavigate(index + 1)}>
-              Next <ChevronRight />
+              Next <ChevronRight className="h-4 w-4" />
             </Button>
           </div>
         )}
@@ -389,22 +392,28 @@ export function PreviewModal({
                 aria-current={i === index ? "true" : undefined}
                 onClick={() => onNavigate(i)}
                 className={cn(
-                  "w-16 shrink-0 overflow-hidden rounded-xl border transition-all",
-                  i === index ? "border-ring ring-2 ring-ring/30" : "opacity-70 hover:opacity-100",
+                  "h-11 w-14 shrink-0 overflow-hidden rounded-lg border transition-all",
+                  i === index ? "border-primary ring-2 ring-primary/30" : "border-border/70 opacity-65 hover:opacity-100",
                 )}
               >
-                <FileThumb token={token} id={n.id} name={n.name} mime={n.mime_type} isFolder={false} compact />
+                <FileThumb
+                  token={token}
+                  id={n.id}
+                  name={n.name}
+                  mime={n.mime_type}
+                  isFolder={false}
+                  compact
+                  className="h-full w-full rounded-none"
+                />
               </button>
             ))}
           </div>
         )}
 
         {(kind === "video" || kind === "image") && (
-          <Alert className="border-primary/30 bg-primary/10 text-foreground [&_svg]:text-primary">
-            <AlertDescription>
-              Tip: use ← → keys to browse, Media Studio to convert, Edit to trim & polish.
-            </AlertDescription>
-          </Alert>
+          <p className="text-xs text-muted-foreground">
+            Use ← → arrow keys to browse files, Media Studio to convert formats, or Edit to trim and polish.
+          </p>
         )}
       </DialogContent>
     </Dialog>

@@ -57,7 +57,7 @@ export function UploadPanel({ jobs, onClose, onDismiss, onRetry }: Props) {
   useEffect(() => {
     if (!jobs.length) return;
     if (!allSettled || failed > 0) return;
-    const timer = window.setTimeout(onClose, 2000);
+    const timer = window.setTimeout(onClose, 2200);
     return () => window.clearTimeout(timer);
   }, [allSettled, failed, onClose, jobs.length]);
 
@@ -67,10 +67,19 @@ export function UploadPanel({ jobs, onClose, onDismiss, onRetry }: Props) {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-4 right-4 z-[1050] w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-2xl border bg-card shadow-xl"
+      className="fixed bottom-4 right-4 z-[1050] w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-border/80 bg-card/95 shadow-xl backdrop-blur-md"
     >
-      <div className="flex items-center gap-3 border-b bg-muted/40 px-4 py-3">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+      <div className="flex items-center gap-3 border-b border-border/70 bg-muted/40 px-4 py-3">
+        <div
+          className={cn(
+            "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl",
+            allSettled && failed
+              ? "bg-destructive text-destructive-foreground"
+              : allSettled
+                ? "bg-emerald-600 text-white dark:bg-emerald-500"
+                : "bg-primary text-primary-foreground",
+          )}
+        >
           {allSettled ? (
             failed ? (
               <CircleAlert className="h-4 w-4" />
@@ -86,12 +95,12 @@ export function UploadPanel({ jobs, onClose, onDismiss, onRetry }: Props) {
             {allSettled
               ? failed
                 ? `${failed} upload${failed === 1 ? "" : "s"} failed`
-                : "Upload complete — sealed in the vault"
+                : "Uploads complete"
               : `Uploading ${Math.min(done + failed + 1, jobs.length)} of ${jobs.length}`}
           </p>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground tabular-nums">
             {allSettled
-              ? `${done} done${failed ? ` · ${failed} error${failed === 1 ? "" : "s"}` : ""}`
+              ? `${done} saved${failed ? ` · ${failed} error${failed === 1 ? "" : "s"}` : ""}`
               : `${active} in progress · Keep this tab open`}
           </p>
         </div>
@@ -100,7 +109,7 @@ export function UploadPanel({ jobs, onClose, onDismiss, onRetry }: Props) {
         </Button>
       </div>
 
-      <ul className="max-h-[320px] divide-y overflow-auto">
+      <ul className="max-h-[320px] divide-y divide-border/60 overflow-auto">
         {jobs.map((job) => {
           const kind = previewKind(job.name, "", false);
           const Icon = KIND_ICON[kind];
@@ -113,7 +122,7 @@ export function UploadPanel({ jobs, onClose, onDismiss, onRetry }: Props) {
                 <p className="truncate text-[13px] font-medium" title={job.name}>
                   {job.name}
                 </p>
-                <p className="break-words text-xs text-muted-foreground">
+                <p className="break-words text-xs text-muted-foreground tabular-nums">
                   {job.status === "error"
                     ? job.error || "Failed"
                     : job.status === "done"
@@ -146,10 +155,10 @@ export function UploadPanel({ jobs, onClose, onDismiss, onRetry }: Props) {
               </div>
               <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
                 {(job.status === "uploading" || job.status === "processing") && (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
                 )}
                 {job.status === "queued" && <Clock className="h-4 w-4" />}
-                {job.status === "done" && <Check className="h-4 w-4 text-green-600" />}
+                {job.status === "done" && <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
                 {job.status === "error" && <CircleAlert className="h-4 w-4 text-destructive" />}
                 {allSettled && (
                   <Button
