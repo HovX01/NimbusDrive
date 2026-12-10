@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bot, Check, Copy, Loader2, Plus, Upload } from "lucide-react";
+import { Bot, Check, Copy, DatabaseBackup, Eye, EyeOff, KeyRound, Loader2, Plus, ShieldCheck, Upload, Users } from "lucide-react";
 import {
   addSocialCookieConnection,
   disconnectSocialConnection,
@@ -27,6 +27,8 @@ import {
 } from "../api";
 import { cn } from "@/lib/utils";
 import { copyText } from "../lib/clipboard";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { formatBytes } from "../lib/files";
 import { PageHeader } from "./PageHeader";
 import { SecuritySettings } from "./SecuritySettings";
 import { IPGuardSettings } from "./IPGuardSettings";
@@ -113,6 +115,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
   const [s3Message, setS3Message] = useState("");
   const [s3Error, setS3Error] = useState("");
   const [showS3Secret, setShowS3Secret] = useState(false);
+  const [credConfirm, setCredConfirm] = useState<{ kind: "rotate" | "delete"; cred: S3Credential } | null>(null);
   const connectorTimeout = useRef<number | null>(null);
 
   async function refreshSocial() {
@@ -374,7 +377,6 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
   }
 
   async function handleRotateS3Credential(cred: S3Credential) {
-    if (!window.confirm(`Regenerate keys for "${cred.label}"? Its existing S3 clients will stop working until reconfigured.`)) return;
     setS3Busy(true);
     setS3Error("");
     setS3Message("");
@@ -390,7 +392,6 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
   }
 
   async function handleDeleteS3Credential(cred: S3Credential) {
-    if (!window.confirm(`Revoke credential "${cred.label}"? Its clients lose access immediately. Its bucket folders and objects are kept in the drive.`)) return;
     setS3Busy(true);
     setS3Error("");
     setS3Message("");
@@ -503,23 +504,23 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
 
   return (
     <div className="grid gap-5">
-      <PageHeader title="Settings" description="Storage API, backups, connected accounts and Telegram bots." />
+      <PageHeader title="Settings" description="Make Nimbus yours — keys, backups, security, and connected accounts, all in one friendly place." />
 
-      <Tabs defaultValue="storage" className="w-full">
-        <TabsList className="grid w-full max-w-2xl grid-cols-5">
-          <TabsTrigger value="storage">Storage</TabsTrigger>
-          <TabsTrigger value="security">Security</TabsTrigger>
-          <TabsTrigger value="backup">Backup</TabsTrigger>
-          <TabsTrigger value="social">Accounts</TabsTrigger>
-          <TabsTrigger value="bots">Bots</TabsTrigger>
+      <Tabs defaultValue="storage" className="w-full min-w-0">
+        <TabsList className="w-full max-w-full justify-start overflow-x-auto">
+          <TabsTrigger value="storage"><KeyRound /> Storage</TabsTrigger>
+          <TabsTrigger value="security"><ShieldCheck /> Security</TabsTrigger>
+          <TabsTrigger value="backup"><DatabaseBackup /> Backup</TabsTrigger>
+          <TabsTrigger value="social"><Users /> Accounts</TabsTrigger>
+          <TabsTrigger value="bots"><Bot /> Bots</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="security" className="grid gap-4">
+        <TabsContent value="security" className="grid min-w-0 gap-4">
           <IPGuardSettings token={token} />
           <SecuritySettings token={token} />
         </TabsContent>
 
-        <TabsContent value="storage" className="grid max-w-3xl gap-4">
+        <TabsContent value="storage" className="grid min-w-0 max-w-5xl gap-4 lg:grid-cols-3">
           {loading ? (
             <div className="grid gap-2">
               <Skeleton className="h-10 w-full" />
@@ -531,7 +532,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
             </Alert>
           ) : (
             <>
-              <Card>
+              <Card className="min-w-0 rounded-2xl lg:col-span-2">
                 <CardHeader>
                   <CardTitle>API access</CardTitle>
                   <CardDescription>Use these to upload/import through the REST storage API.</CardDescription>
@@ -540,7 +541,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                   <div className="grid gap-1.5">
                     <Label htmlFor="s-api-key">API key</Label>
                     <div className="flex gap-2">
-                      <Input id="s-api-key" readOnly value={apiKey} className="font-mono text-xs" />
+                      <Input id="s-api-key" readOnly value={apiKey} className="min-w-0 flex-1 font-mono text-xs" />
                       <Button variant="outline" onClick={() => copy(apiKey, "key")}>
                         {copied === "key" ? <Check /> : <Copy />}
                         {copied === "key" ? "Copied" : "Copy"}
@@ -550,7 +551,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                   <div className="grid gap-1.5">
                     <Label htmlFor="s-api-base">API base URL</Label>
                     <div className="flex gap-2">
-                      <Input id="s-api-base" readOnly value={apiBase} className="font-mono text-xs" />
+                      <Input id="s-api-base" readOnly value={apiBase} className="min-w-0 flex-1 font-mono text-xs" />
                       <Button variant="outline" onClick={() => copy(apiBase, "base")}>
                         {copied === "base" ? <Check /> : <Copy />}
                         {copied === "base" ? "Copied" : "Copy"}
@@ -563,10 +564,36 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                 </CardContent>
               </Card>
 
+              <Card className="min-w-0 rounded-2xl">
+                <CardHeader>
+                  <CardTitle>Using your API key</CardTitle>
+                  <CardDescription>Two minutes to your first call.</CardDescription>
+                </CardHeader>
+                <CardContent className="grid gap-3.5 text-sm">
+                  <p className="flex gap-2.5">
+                    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-primary/10 font-display text-xs font-extrabold text-primary">1</span>
+                    <span>Copy your API key above and keep it somewhere safe — it never leaves this device.</span>
+                  </p>
+                  <p className="flex gap-2.5">
+                    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-primary/10 font-display text-xs font-extrabold text-primary">2</span>
+                    <span>
+                      Send it as the <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">X-Nimbus-Key</code> header with every request.
+                    </span>
+                  </p>
+                  <p className="flex gap-2.5">
+                    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-primary/10 font-display text-xs font-extrabold text-primary">3</span>
+                    <span>
+                      Upload or import files against your base URL — for example{" "}
+                      <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">POST /api/v1/files/upload</code>.
+                    </span>
+                  </p>
+                </CardContent>
+              </Card>
+
               {!s3 ? (
                 <p className="text-sm text-muted-foreground">Loading S3 access…</p>
               ) : (
-                <Card>
+                <Card className="min-w-0 rounded-2xl lg:col-span-3">
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
                       S3-compatible access
@@ -586,8 +613,13 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                       </Alert>
                     )}
                     <div className="grid gap-1.5">
-                      <Label>Endpoint</Label>
-                      <Input value={s3.endpoint} readOnly className="font-mono text-xs" />
+                      <Label htmlFor="s3-endpoint">Endpoint</Label>
+                      <div className="flex gap-2">
+                        <Input id="s3-endpoint" value={s3.endpoint} readOnly className="min-w-0 flex-1 font-mono text-xs" />
+                        <Button variant="outline" onClick={() => copy(s3.endpoint, "s3-endpoint")} aria-label="Copy endpoint">
+                          {copied === "s3-endpoint" ? <Check /> : <Copy />}
+                        </Button>
+                      </div>
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="grid gap-1.5">
@@ -600,13 +632,19 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                       </div>
                     </div>
                     <div className="grid gap-1.5">
-                      <Label>Secret Access Key</Label>
-                      <Input type={showS3Secret ? "text" : "password"} value={s3.secretKey} readOnly className="font-mono text-xs" />
+                      <Label htmlFor="s3-secret">Secret Access Key</Label>
+                      <div className="flex gap-2">
+                        <Input id="s3-secret" type={showS3Secret ? "text" : "password"} value={s3.secretKey} readOnly className="min-w-0 flex-1 font-mono text-xs" />
+                        <Button
+                          variant="outline"
+                          aria-label={showS3Secret ? "Hide secret key" : "Show secret key"}
+                          aria-pressed={showS3Secret}
+                          onClick={() => setShowS3Secret((v) => !v)}
+                        >
+                          {showS3Secret ? <EyeOff /> : <Eye />}
+                        </Button>
+                      </div>
                     </div>
-                    <label className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Switch checked={showS3Secret} onCheckedChange={setShowS3Secret} />
-                      Show secret
-                    </label>
                     <div className="grid gap-1.5">
                       <Label>rclone config</Label>
                       <Textarea rows={6} value={s3.rclone} readOnly className="font-mono text-xs" />
@@ -634,9 +672,9 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                             {cred.read_only && <Badge variant="muted">Read-only</Badge>}
                             <span className="ml-auto flex flex-wrap gap-1.5">
                               <Button variant="outline" size="sm" disabled={s3Busy} onClick={() => void copyS3CredentialRclone(cred)}>Copy rclone</Button>
-                              <Button variant="outline" size="sm" disabled={s3Busy} onClick={() => void handleRotateS3Credential(cred)}>Rotate</Button>
+                              <Button variant="outline" size="sm" disabled={s3Busy} onClick={() => setCredConfirm({ kind: "rotate", cred })}>Rotate</Button>
                               {!cred.primary && (
-                                <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" disabled={s3Busy} onClick={() => void handleDeleteS3Credential(cred)}>Revoke</Button>
+                                <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" disabled={s3Busy} onClick={() => setCredConfirm({ kind: "delete", cred })}>Revoke</Button>
                               )}
                             </span>
                           </div>
@@ -671,8 +709,8 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
           )}
         </TabsContent>
 
-        <TabsContent value="backup" className="grid max-w-3xl gap-3">
-          <Card>
+        <TabsContent value="backup" className="grid min-w-0 max-w-3xl gap-3">
+          <Card className="min-w-0 rounded-2xl">
             <CardHeader>
               <CardTitle>Database backup</CardTitle>
               <CardDescription>S3-compatible storage for automatic database backups.</CardDescription>
@@ -715,16 +753,28 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                   <Input id="b-secret" type="password" autoComplete="new-password" placeholder={backupCredentialsConfigured ? "Unchanged" : "Required"} value={backupSecretKey} onChange={(e) => setBackupSecretKey(e.target.value)} />
                 </div>
               </div>
-              <div className="flex flex-wrap gap-4">
-                <label className="flex cursor-pointer items-center gap-2 text-sm">
-                  <Switch checked={backupEnabled} onCheckedChange={setBackupEnabled} /> Enabled
-                </label>
-                <label className="flex cursor-pointer items-center gap-2 text-sm">
-                  <Switch checked={backupUseSsl} onCheckedChange={setBackupUseSsl} /> Use SSL
-                </label>
-                <label className="flex cursor-pointer items-center gap-2 text-sm">
-                  <Switch checked={backupPathStyle} onCheckedChange={setBackupPathStyle} /> Path-style
-                </label>
+              <div className="grid divide-y rounded-2xl bg-muted/50">
+                <div className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div>
+                    <p className="text-sm font-medium">Automatic backups</p>
+                    <p className="text-xs text-muted-foreground">Snapshot this database to S3 on schedule</p>
+                  </div>
+                  <Switch aria-label="Automatic backups" checked={backupEnabled} onCheckedChange={setBackupEnabled} />
+                </div>
+                <div className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div>
+                    <p className="text-sm font-medium">Use SSL</p>
+                    <p className="text-xs text-muted-foreground">Encrypt the connection (recommended)</p>
+                  </div>
+                  <Switch aria-label="Use SSL" checked={backupUseSsl} onCheckedChange={setBackupUseSsl} />
+                </div>
+                <div className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div>
+                    <p className="text-sm font-medium">Path-style addressing</p>
+                    <p className="text-xs text-muted-foreground">Some providers only accept URLs like host/bucket/key</p>
+                  </div>
+                  <Switch aria-label="Path-style addressing" checked={backupPathStyle} onCheckedChange={setBackupPathStyle} />
+                </div>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button disabled={backupBusy} onClick={() => void handleSaveBackup()}>
@@ -740,7 +790,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="min-w-0 rounded-2xl">
             <CardHeader>
               <CardTitle>Import old database</CardTitle>
               <CardDescription>
@@ -783,6 +833,13 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                   {importBusy ? (restoreDeleted ? "Restoring…" : "Merging…") : restoreDeleted ? "Restore to Trash" : "Merge database"}
                 </Button>
               </div>
+              {importFile && (
+                <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Check className="h-4 w-4 shrink-0 text-green-600" />
+                  <span className="truncate">{importFile.name}</span>
+                  <span className="shrink-0 tabular-nums">· {formatBytes(importFile.size)}</span>
+                </p>
+              )}
               {importResult && (
                 <div className="grid gap-3">
                   <div className="grid gap-x-5 gap-y-1 text-sm sm:grid-cols-2">
@@ -816,7 +873,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
           </Card>
         </TabsContent>
 
-        <TabsContent value="social" className="grid max-w-3xl gap-3">
+        <TabsContent value="social" className="grid min-w-0 max-w-3xl gap-3">
           <p className="text-sm text-muted-foreground">
             Connect with your browser login. {connectorReady ? "Connector is ready." : "Install the Nimbus Social Connector once for one-click connect."}
           </p>
@@ -837,11 +894,24 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                 const accounts = social.filter((conn) => conn.provider === provider && conn.connected);
                 const cookieForm = cookieForms[provider] ?? { displayName: "", file: null };
                 return (
-                  <Card key={provider}>
+                  <Card key={provider} className="min-w-0 rounded-2xl">
                     <CardHeader className="flex-row items-center justify-between space-y-0">
-                      <div>
-                        <CardTitle className="text-base">{providerLabel(provider)}</CardTitle>
-                        <CardDescription>{accounts.length ? `${accounts.length} connected` : "No account connected"}</CardDescription>
+                      <div className="flex items-center gap-3">
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "grid h-10 w-10 shrink-0 place-items-center rounded-2xl font-display text-sm font-extrabold text-white",
+                            provider === "tiktok" && "bg-zinc-900",
+                            provider === "instagram" && "bg-pink-600",
+                            provider === "facebook" && "bg-blue-600",
+                          )}
+                        >
+                          {provider === "instagram" ? "IG" : providerLabel(provider).charAt(0)}
+                        </span>
+                        <div>
+                          <CardTitle className="text-base">{providerLabel(provider)}</CardTitle>
+                          <CardDescription>{accounts.length ? `${accounts.length} connected` : "No account connected"}</CardDescription>
+                        </div>
                       </div>
                       <Button variant="outline" size="sm" disabled={socialBusy === provider} onClick={() => void connectProvider(provider)}>
                         {socialBusy === provider ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
@@ -889,7 +959,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
           )}
         </TabsContent>
 
-        <TabsContent value="bots" className="grid max-w-3xl gap-3">
+        <TabsContent value="bots" className="grid min-w-0 max-w-3xl gap-3">
           <p className="text-sm text-muted-foreground">Telegram bots allowed to store files in this drive.</p>
           {botsError && (
             <Alert variant="destructive">
@@ -903,9 +973,15 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
               ))}
             </div>
           ) : bots.length === 0 ? (
-            <p className="rounded-xl bg-muted/60 px-3.5 py-3 text-sm text-muted-foreground">
-              No bots connected yet.
-            </p>
+            <div className="grid place-items-center gap-2 rounded-2xl bg-muted/60 px-4 py-10 text-center">
+              <span className="grid h-11 w-11 place-items-center rounded-full bg-card text-muted-foreground">
+                <Bot className="h-5 w-5" />
+              </span>
+              <p className="font-display text-[15px] font-bold">No bots yet</p>
+              <p className="max-w-sm text-sm text-muted-foreground">
+                Telegram bots allowed to store files in this drive will show up here when they connect.
+              </p>
+            </div>
           ) : (
             <div className="grid gap-2">
               {bots.map((bot) => (
@@ -926,6 +1002,26 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
           )}
         </TabsContent>
       </Tabs>
+
+      {credConfirm && (
+        <ConfirmDialog
+          title={credConfirm.kind === "rotate" ? `Regenerate keys for “${credConfirm.cred.label}”?` : `Revoke “${credConfirm.cred.label}”?`}
+          message={
+            credConfirm.kind === "rotate"
+              ? "Its existing S3 clients will stop working until reconfigured with the new keys."
+              : "Its clients lose access immediately. Its bucket folders and objects are kept in the drive."
+          }
+          confirmLabel={credConfirm.kind === "rotate" ? "Regenerate keys" : "Revoke credential"}
+          danger={credConfirm.kind === "delete"}
+          busy={s3Busy}
+          onCancel={() => setCredConfirm(null)}
+          onConfirm={() => {
+            const target = credConfirm;
+            setCredConfirm(null);
+            void (target.kind === "rotate" ? handleRotateS3Credential(target.cred) : handleDeleteS3Credential(target.cred));
+          }}
+        />
+      )}
     </div>
   );
 }

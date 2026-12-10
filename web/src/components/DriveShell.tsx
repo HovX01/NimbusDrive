@@ -525,8 +525,8 @@ export function DriveShell(props: Props) {
           </div>
         </header>
 
-        <div className="mx-auto flex w-full max-w-[1180px] flex-1 flex-col px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 sm:px-6">
-          <div key={section} className="animate-in fade-in duration-200">
+        <div className="mx-auto flex w-full min-w-0 max-w-[1180px] flex-1 flex-col px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 sm:px-6">
+          <div key={section} className="min-w-0 animate-in fade-in duration-200">
           {section === "settings" ? (
             <SettingsPage token={token} onDatabaseImported={onDatabaseImported} />
           ) : section === "buckets" ? (

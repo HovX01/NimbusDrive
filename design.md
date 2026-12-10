@@ -58,6 +58,13 @@ pastel pool, never *-300 on white.
   Move / Delete) above the dock; `/` focuses search, `Esc` in search clears
   it, `⌘K` focuses search at any time. Section switches fade once (200ms).
 - **Settings / S3**: shared `PageHeader` in the same centered column.
+  Settings uses pill tabs with icons (scrollable on mobile — the tab list
+  must be `w-full` inside `min-w-0` ancestors or its intrinsic width forces
+  page-level horizontal overflow), rounded-2xl section cards, a
+  "Using your API key" 3-step help card beside API access, eye-toggle secret
+  reveal, `ConfirmDialog` (never native `window.confirm`) for destructive
+  credential actions, iOS-style divided switch rows with descriptions,
+  provider initial chips on account cards, and icon-led empty states.
 
 ## Interaction rules
 - Indigo carries primary actions, active nav/view states, and focus only.
