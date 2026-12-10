@@ -130,7 +130,7 @@ export function SecuritySettings({ token }: { token: string }) {
 
   if (loading) {
     return (
-      <div className="grid max-w-3xl gap-3">
+      <div className="grid min-w-0 max-w-3xl gap-3">
         <Skeleton className="h-28 w-full" />
         <Skeleton className="h-28 w-full" />
       </div>
@@ -138,7 +138,7 @@ export function SecuritySettings({ token }: { token: string }) {
   }
 
   return (
-    <div className="grid max-w-3xl gap-4">
+    <div className="grid min-w-0 max-w-3xl gap-4">
       <p className="text-sm text-muted-foreground">
         Passkeys and authenticator (TOTP) codes unlock the access-key screen — after unlocking, Telegram sign-in
         works exactly as before. Passkeys need HTTPS or localhost in the browser.

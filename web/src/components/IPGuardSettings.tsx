@@ -127,7 +127,7 @@ export function IPGuardSettings({ token }: { token: string }) {
         : "Monitor: new IPs are sent to your Telegram and kept working until you block them. Normal traffic is never interrupted.";
 
   return (
-    <Card className="max-w-3xl">
+    <Card className="min-w-0 max-w-3xl">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Shield className="h-5 w-5" /> IP whitelist

@@ -507,7 +507,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
       <PageHeader title="Settings" description="Make Nimbus yours — keys, backups, security, and connected accounts, all in one friendly place." />
 
       <Tabs defaultValue="storage" className="w-full min-w-0">
-        <TabsList className="w-full max-w-full justify-start overflow-x-auto">
+        <TabsList className="sticky top-[76px] z-30 w-full max-w-full justify-start overflow-x-auto shadow-sm backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <TabsTrigger value="storage"><KeyRound /> Storage</TabsTrigger>
           <TabsTrigger value="security"><ShieldCheck /> Security</TabsTrigger>
           <TabsTrigger value="backup"><DatabaseBackup /> Backup</TabsTrigger>
@@ -542,7 +542,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                     <Label htmlFor="s-api-key">API key</Label>
                     <div className="flex gap-2">
                       <Input id="s-api-key" readOnly value={apiKey} className="min-w-0 flex-1 font-mono text-xs" />
-                      <Button variant="outline" onClick={() => copy(apiKey, "key")}>
+                      <Button className="h-11 shrink-0" variant="outline" onClick={() => copy(apiKey, "key")}>
                         {copied === "key" ? <Check /> : <Copy />}
                         {copied === "key" ? "Copied" : "Copy"}
                       </Button>
@@ -552,7 +552,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                     <Label htmlFor="s-api-base">API base URL</Label>
                     <div className="flex gap-2">
                       <Input id="s-api-base" readOnly value={apiBase} className="min-w-0 flex-1 font-mono text-xs" />
-                      <Button variant="outline" onClick={() => copy(apiBase, "base")}>
+                      <Button className="h-11 shrink-0" variant="outline" onClick={() => copy(apiBase, "base")}>
                         {copied === "base" ? <Check /> : <Copy />}
                         {copied === "base" ? "Copied" : "Copy"}
                       </Button>
@@ -616,7 +616,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                       <Label htmlFor="s3-endpoint">Endpoint</Label>
                       <div className="flex gap-2">
                         <Input id="s3-endpoint" value={s3.endpoint} readOnly className="min-w-0 flex-1 font-mono text-xs" />
-                        <Button variant="outline" onClick={() => copy(s3.endpoint, "s3-endpoint")} aria-label="Copy endpoint">
+                        <Button className="h-11 shrink-0" variant="outline" onClick={() => copy(s3.endpoint, "s3-endpoint")} aria-label="Copy endpoint">
                           {copied === "s3-endpoint" ? <Check /> : <Copy />}
                         </Button>
                       </div>
@@ -624,11 +624,11 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="grid gap-1.5">
                         <Label htmlFor="s3-region">Region</Label>
-                        <Input id="s3-region" value={s3Region} onChange={(e) => setS3Region(e.target.value)} />
+                        <Input id="s3-region" className="h-11" value={s3Region} onChange={(e) => setS3Region(e.target.value)} />
                       </div>
                       <div className="grid gap-1.5">
                         <Label>Access Key ID</Label>
-                        <Input value={s3.accessKey} readOnly className="font-mono text-xs" />
+                        <Input value={s3.accessKey} readOnly className="h-11 font-mono text-xs" />
                       </div>
                     </div>
                     <div className="grid gap-1.5">
@@ -636,6 +636,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                       <div className="flex gap-2">
                         <Input id="s3-secret" type={showS3Secret ? "text" : "password"} value={s3.secretKey} readOnly className="min-w-0 flex-1 font-mono text-xs" />
                         <Button
+                          className="h-11 shrink-0"
                           variant="outline"
                           aria-label={showS3Secret ? "Hide secret key" : "Show secret key"}
                           aria-pressed={showS3Secret}
@@ -647,12 +648,12 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                     </div>
                     <div className="grid gap-1.5">
                       <Label>rclone config</Label>
-                      <Textarea rows={6} value={s3.rclone} readOnly className="font-mono text-xs" />
+                      <Textarea rows={6} value={s3.rclone} readOnly className="h-11 font-mono text-xs" />
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Button disabled={s3Busy} onClick={() => void handleSaveS3Region()}>Save region</Button>
-                      <Button variant="outline" disabled={s3Busy} onClick={() => void copyS3Rclone()}>Copy rclone config</Button>
-                      <Button variant="outline" disabled={s3Busy} onClick={() => void handleRotateS3Keys()}>Regenerate keys</Button>
+                    <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
+                      <Button className="w-full sm:w-auto" disabled={s3Busy} onClick={() => void handleSaveS3Region()}>Save region</Button>
+                      <Button className="w-full sm:w-auto" variant="outline" disabled={s3Busy} onClick={() => void copyS3Rclone()}>Copy rclone config</Button>
+                      <Button className="w-full sm:w-auto" variant="outline" disabled={s3Busy} onClick={() => void handleRotateS3Keys()}>Regenerate keys</Button>
                     </div>
 
                     <div className="grid gap-3 border-t pt-4">
@@ -670,22 +671,23 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                             <span className="min-w-0 truncate text-sm font-medium">{cred.label}</span>
                             {cred.primary && <Badge variant="secondary">Primary</Badge>}
                             {cred.read_only && <Badge variant="muted">Read-only</Badge>}
-                            <span className="ml-auto flex flex-wrap gap-1.5">
-                              <Button variant="outline" size="sm" disabled={s3Busy} onClick={() => void copyS3CredentialRclone(cred)}>Copy rclone</Button>
-                              <Button variant="outline" size="sm" disabled={s3Busy} onClick={() => setCredConfirm({ kind: "rotate", cred })}>Rotate</Button>
+                            <span className="flex w-full flex-wrap gap-1.5 sm:ml-auto sm:w-auto sm:justify-end">
+                              <Button variant="outline" className="h-9" disabled={s3Busy} onClick={() => void copyS3CredentialRclone(cred)}>Copy rclone</Button>
+                              <Button variant="outline" className="h-9" disabled={s3Busy} onClick={() => setCredConfirm({ kind: "rotate", cred })}>Rotate</Button>
                               {!cred.primary && (
-                                <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" disabled={s3Busy} onClick={() => setCredConfirm({ kind: "delete", cred })}>Revoke</Button>
+                                <Button variant="ghost" className="h-9 text-destructive hover:text-destructive" disabled={s3Busy} onClick={() => setCredConfirm({ kind: "delete", cred })}>Revoke</Button>
                               )}
                             </span>
                           </div>
                           <div className="grid gap-2 sm:grid-cols-2">
-                            <Input value={cred.access_key} readOnly className="font-mono text-xs" aria-label={`Access key for ${cred.label}`} />
-                            <Input type={showS3Secret ? "text" : "password"} value={cred.secret_key} readOnly className="font-mono text-xs" aria-label={`Secret key for ${cred.label}`} />
+                            <Input value={cred.access_key} readOnly className="h-11 font-mono text-xs" aria-label={`Access key for ${cred.label}`} />
+                            <Input type={showS3Secret ? "text" : "password"} value={cred.secret_key} readOnly className="h-11 font-mono text-xs" aria-label={`Secret key for ${cred.label}`} />
                           </div>
                         </div>
                       ))}
                       <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
                         <Input
+                          className="h-11"
                           value={newCredLabel}
                           onChange={(e) => setNewCredLabel(e.target.value)}
                           placeholder="Credential label (e.g. arcane, laptop backup)"
@@ -696,7 +698,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                           <Switch checked={newCredReadOnly} onCheckedChange={setNewCredReadOnly} />
                           Read-only
                         </label>
-                        <Button disabled={s3Busy} onClick={() => void handleCreateS3Credential()}>
+                        <Button className="h-11" disabled={s3Busy} onClick={() => void handleCreateS3Credential()}>
                           {s3Busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus />}
                           Add credential
                         </Button>
@@ -730,27 +732,27 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="grid gap-1.5">
                   <Label htmlFor="b-endpoint">Endpoint</Label>
-                  <Input id="b-endpoint" value={backupEndpoint} onChange={(e) => setBackupEndpoint(e.target.value)} placeholder="s3.amazonaws.com" />
+                  <Input id="b-endpoint" className="h-11" value={backupEndpoint} onChange={(e) => setBackupEndpoint(e.target.value)} placeholder="s3.amazonaws.com" />
                 </div>
                 <div className="grid gap-1.5">
                   <Label htmlFor="b-bucket">Bucket</Label>
-                  <Input id="b-bucket" value={backupBucket} onChange={(e) => setBackupBucket(e.target.value)} />
+                  <Input id="b-bucket" className="h-11" value={backupBucket} onChange={(e) => setBackupBucket(e.target.value)} />
                 </div>
                 <div className="grid gap-1.5">
                   <Label htmlFor="b-region">Region</Label>
-                  <Input id="b-region" value={backupRegion} onChange={(e) => setBackupRegion(e.target.value)} />
+                  <Input id="b-region" className="h-11" value={backupRegion} onChange={(e) => setBackupRegion(e.target.value)} />
                 </div>
                 <div className="grid gap-1.5">
                   <Label htmlFor="b-prefix">Prefix</Label>
-                  <Input id="b-prefix" value={backupPrefix} onChange={(e) => setBackupPrefix(e.target.value)} placeholder="nimbus-backups/" />
+                  <Input id="b-prefix" className="h-11" value={backupPrefix} onChange={(e) => setBackupPrefix(e.target.value)} placeholder="nimbus-backups/" />
                 </div>
                 <div className="grid gap-1.5">
                   <Label htmlFor="b-key">Access Key ID</Label>
-                  <Input id="b-key" value={backupAccessKeyId} onChange={(e) => setBackupAccessKeyId(e.target.value)} />
+                  <Input id="b-key" className="h-11" value={backupAccessKeyId} onChange={(e) => setBackupAccessKeyId(e.target.value)} />
                 </div>
                 <div className="grid gap-1.5">
                   <Label htmlFor="b-secret">Secret Key</Label>
-                  <Input id="b-secret" type="password" autoComplete="new-password" placeholder={backupCredentialsConfigured ? "Unchanged" : "Required"} value={backupSecretKey} onChange={(e) => setBackupSecretKey(e.target.value)} />
+                  <Input id="b-secret" className="h-11" type="password" autoComplete="new-password" placeholder={backupCredentialsConfigured ? "Unchanged" : "Required"} value={backupSecretKey} onChange={(e) => setBackupSecretKey(e.target.value)} />
                 </div>
               </div>
               <div className="grid divide-y rounded-2xl bg-muted/50">
@@ -776,14 +778,14 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                   <Switch aria-label="Path-style addressing" checked={backupPathStyle} onCheckedChange={setBackupPathStyle} />
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Button disabled={backupBusy} onClick={() => void handleSaveBackup()}>
+              <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
+                <Button className="w-full sm:w-auto" disabled={backupBusy} onClick={() => void handleSaveBackup()}>
                   {backupBusy && <Loader2 className="h-4 w-4 animate-spin" />} Save
                 </Button>
-                <Button variant="outline" disabled={backupBusy || (!backupCredentialsConfigured && !backupSecretKey)} onClick={() => void handleTestBackup()}>
+                <Button className="w-full sm:w-auto" variant="outline" disabled={backupBusy || (!backupCredentialsConfigured && !backupSecretKey)} onClick={() => void handleTestBackup()}>
                   Test connection
                 </Button>
-                <Button variant="outline" disabled={backupBusy || !backupEnabled} onClick={() => void handleRunBackup()}>
+                <Button className="w-full sm:w-auto" variant="outline" disabled={backupBusy || !backupEnabled} onClick={() => void handleRunBackup()}>
                   Run backup now
                 </Button>
               </div>
@@ -823,12 +825,14 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
               </div>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Input
+                  aria-label="Database backup file (.sqlite)"
+                  className="h-11"
                   type="file"
                   accept=".sqlite,.db,application/vnd.sqlite3,application/x-sqlite3"
                   onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
                   disabled={importBusy}
                 />
-                <Button disabled={!importFile || importBusy} onClick={() => void handleImportDatabase()}>
+                <Button className="w-full sm:w-auto" disabled={!importFile || importBusy} onClick={() => void handleImportDatabase()}>
                   {importBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
                   {importBusy ? (restoreDeleted ? "Restoring…" : "Merging…") : restoreDeleted ? "Restore to Trash" : "Merge database"}
                 </Button>
@@ -913,39 +917,43 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                           <CardDescription>{accounts.length ? `${accounts.length} connected` : "No account connected"}</CardDescription>
                         </div>
                       </div>
-                      <Button variant="outline" size="sm" disabled={socialBusy === provider} onClick={() => void connectProvider(provider)}>
+                      <Button variant="outline" className="h-9" disabled={socialBusy === provider} onClick={() => void connectProvider(provider)}>
                         {socialBusy === provider ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
                         {socialBusy === provider ? "Connecting" : accounts.length ? "Add account" : "Connect"}
                       </Button>
                     </CardHeader>
                     <CardContent className="grid gap-2">
-                      <div className="grid gap-2 rounded-xl bg-muted/50 p-2.5 sm:grid-cols-[1fr_1fr_auto]">
+                      <div className="grid gap-2.5 rounded-xl bg-muted/50 p-3.5 sm:grid-cols-[1fr_1fr_auto]">
                         <Input
+                          className="h-11"
+                          aria-label={`${providerLabel(provider)} account label`}
                           value={cookieForm.displayName}
                           onChange={(e) => updateCookieForm(provider, { displayName: e.target.value })}
                           placeholder={`${providerLabel(provider)} label`}
                         />
                         <Input
+                          className="h-11"
+                          aria-label={`${providerLabel(provider)} cookies.txt file`}
                           type="file"
                           accept=".txt,text/plain"
                           onChange={(e) => updateCookieForm(provider, { file: e.target.files?.[0] ?? null })}
                         />
-                        <Button variant="outline" size="sm" disabled={cookieBusy === provider} onClick={() => void addCookieAccount(provider)}>
+                        <Button className="h-11 w-full sm:w-auto" variant="outline" disabled={cookieBusy === provider} onClick={() => void addCookieAccount(provider)}>
                           {cookieBusy === provider ? "Connecting" : "Upload cookies"}
                         </Button>
                       </div>
                       {accounts.map((conn) => (
-                        <div key={conn.id} className="flex items-center justify-between gap-2 rounded-xl bg-muted/50 px-3 py-2.5">
+                        <div key={conn.id} className="flex flex-col gap-2.5 rounded-xl bg-muted/50 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
                           <span className="flex min-w-0 items-center gap-2">
                             <span className="truncate text-sm">{conn.display_name || providerLabel(provider)}</span>
                             {conn.active && <Badge variant="secondary">Active</Badge>}
                           </span>
-                          <span className="flex items-center gap-2">
-                            <Button variant="outline" size="sm" disabled={socialBusy === provider || conn.active} onClick={() => void activateSocial(conn)}>
+                          <span className="flex w-full items-center justify-end gap-2 sm:w-auto">
+                            <Button className="h-9" variant="outline" disabled={socialBusy === provider || conn.active} onClick={() => void activateSocial(conn)}>
                               Use
                             </Button>
                             <Switch checked={conn.enabled} disabled={socialBusy === provider} onCheckedChange={() => void toggleSocial(conn)} />
-                            <Button variant="ghost" size="sm" disabled={socialBusy === provider} className="text-destructive hover:text-destructive" onClick={() => void disconnectProvider(conn)}>
+                            <Button variant="ghost" className="h-9 text-destructive hover:text-destructive" disabled={socialBusy === provider} onClick={() => void disconnectProvider(conn)}>
                               Remove
                             </Button>
                           </span>

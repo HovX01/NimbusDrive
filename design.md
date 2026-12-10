@@ -65,6 +65,12 @@ pastel pool, never *-300 on white.
   reveal, `ConfirmDialog` (never native `window.confirm`) for destructive
   credential actions, iOS-style divided switch rows with descriptions,
   provider initial chips on account cards, and icon-led empty states.
+  Mobile-first configuration: the pill tab bar is sticky under the top bar
+  (scrollbar hidden, clipped pill shows it scrolls), every Settings input
+  and its paired Copy/Eye button is 44px tall, primary action groups stack
+  full-width on mobile (`grid-cols-1 → sm:flex`), and account/credential
+  action rows stack below their labels. The owner mainly configures from a
+  phone, so these targets are not desktop concessions — they are the form.
 
 ## Interaction rules
 - Indigo carries primary actions, active nav/view states, and focus only.
