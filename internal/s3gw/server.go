@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -30,12 +33,30 @@ type Server struct {
 	dataDir   string
 	multipart *multipartTracker
 	namespace *sync.RWMutex
+	// authLimit throttles failed SigV4 authentication per client IP; see
+	// auth_limit.go. Shared across the per-request Server clones below.
+	authLimit *authLimiter
+	// cred is the authenticated credential for the current request copy
+	// (Handler clones the Server per request). A zero Credential means the
+	// primary namespace, matching direct internal callers.
+	cred Credential
 }
 
 func New(svc *app.Services, cfg Config, dataDir string) *Server {
 	t := newMultipartTracker(dataDir)
 	go t.cleanStale()
-	return &Server{svc: svc, cfg: cfg, dataDir: dataDir, multipart: t, namespace: &sync.RWMutex{}}
+	return &Server{svc: svc, cfg: cfg, dataDir: dataDir, multipart: t, namespace: &sync.RWMutex{}, authLimit: newAuthLimiter()}
+}
+
+// clientIP resolves the real client IP (honoring forwarding headers only
+// from trusted proxies; see app.ResolveClientIP) for IP Guard evaluation
+// and per-IP auth rate limiting.
+func (s *Server) clientIP(r *http.Request) string {
+	var trusted []netip.Prefix
+	if s.svc != nil && s.svc.IPGuard != nil {
+		trusted = s.svc.IPGuard.TrustedProxies
+	}
+	return app.ResolveClientIP(r, trusted)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -45,6 +66,29 @@ func (s *Server) Handler() http.Handler {
 				writeS3Error(w, r, http.StatusInternalServerError, codeInternalError, fmt.Sprintf("panic: %v", rec))
 			}
 		}()
+		ip := s.clientIP(r)
+		if s.svc != nil && s.svc.IPGuard != nil && s.svc.IPGuard.Enabled() {
+			check, err := s.svc.IPGuard.Evaluate(r.Context(), ip, r.Method+" "+r.URL.Path, r.UserAgent())
+			if err != nil {
+				log.Printf("s3 ip guard: evaluate %s failed: %v", ip, err)
+			}
+			if !check.Allowed {
+				writeS3Error(w, r, http.StatusForbidden, codeAccessDenied, fmt.Sprintf("ip %s is not allowed by the ip guard", ip))
+				return
+			}
+		}
+		if retryAfter, locked := s.authLimit.locked(ip); locked {
+			secs := int(retryAfter.Seconds())
+			if retryAfter%time.Second != 0 {
+				secs++
+			}
+			if secs < 1 {
+				secs = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			writeS3Error(w, r, http.StatusTooManyRequests, codeSlowDown, "too many failed authentication attempts; retry later")
+			return
+		}
 		cfg, err := Load(s.dataDir, s.cfg.Enabled, s.cfg.Region)
 		if err != nil {
 			writeS3Error(w, r, http.StatusInternalServerError, codeInternalError, "cannot load S3 credentials")
@@ -55,19 +99,28 @@ func (s *Server) Handler() http.Handler {
 				r.Body.Close()
 			}
 		}()
-		if err := verifySigV4(r, cfg.AccessKey, cfg.SecretKey); err != nil {
-			switch {
-			case errors.Is(err, errInvalidKey):
-				writeS3Error(w, r, http.StatusForbidden, codeInvalidAccessKey, err.Error())
-			case errors.Is(err, errBadSignature):
-				writeS3Error(w, r, http.StatusForbidden, codeSignatureMismatch, err.Error())
-			default:
-				writeS3Error(w, r, http.StatusForbidden, codeAccessDenied, err.Error())
+		cred, err := verifySigV4Credentials(r, cfg)
+		if err != nil {
+			code, reason, counted := authFailureReason(err)
+			presented := presentedAccessKey(r)
+			log.Printf("s3 auth failed ip=%s method=%s path=%s reason=%s presented_key=%s",
+				ip, r.Method, truncateForLog(r.URL.Path, 256), reason, presented)
+			if counted && s.authLimit.recordFailure(ip) {
+				s.notifyAuthLockout(ip, reason, presented, r)
 			}
+			writeS3Error(w, r, http.StatusForbidden, code, err.Error())
+			return
+		}
+		s.authLimit.reset(ip)
+		if cred.ReadOnly && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			log.Printf("s3 auth denied ip=%s method=%s path=%s reason=read-only credential presented_key=%s",
+				ip, r.Method, truncateForLog(r.URL.Path, 256), cred.AccessKey)
+			writeS3Error(w, r, http.StatusForbidden, codeAccessDenied, "credential is read-only")
 			return
 		}
 		current := *s
 		current.cfg = cfg
+		current.cred = cred
 		current.route(w, r)
 	})
 }
@@ -141,7 +194,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if _, err := bucketNodeOf(r.Context(), s.svc, bucket); err != nil {
+	if _, err := bucketNodeIn(r.Context(), s.svc, s.cred, bucket); err != nil {
 		writeS3Error(w, r, errorStatus(err), codeNoSuchBucket, err.Error())
 		return
 	}
@@ -162,18 +215,17 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listBuckets(w http.ResponseWriter, r *http.Request) {
-	nodes, err := s.svc.List(r.Context(), rootID)
+	// Only the authenticated credential's own buckets are listed; another
+	// credential may own a bucket with the same name in its namespace.
+	buckets, err := ListBucketsFor(r.Context(), s.svc, s.cred)
 	if err != nil {
 		writeS3Error(w, r, http.StatusInternalServerError, codeInternalError, err.Error())
 		return
 	}
 	var out listAllMyBucketsResult
 	out.Owner = s3Owner{ID: "nimbus", DisplayName: "nimbus"}
-	for _, n := range nodes {
-		if n.Type != domain.NodeFolder {
-			continue
-		}
-		out.Buckets.Bucket = append(out.Buckets.Bucket, s3BucketInfo{Name: n.Name, CreationDate: iso8601(n.CreatedAt)})
+	for _, b := range buckets {
+		out.Buckets.Bucket = append(out.Buckets.Bucket, s3BucketInfo{Name: b.Name, CreationDate: iso8601(b.CreatedAt)})
 	}
 	if out.Buckets.Bucket == nil {
 		out.Buckets.Bucket = []s3BucketInfo{}
@@ -182,7 +234,7 @@ func (s *Server) listBuckets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) headBucket(w http.ResponseWriter, r *http.Request, bucket string) {
-	if _, err := bucketNodeOf(r.Context(), s.svc, bucket); err != nil {
+	if _, err := bucketNodeIn(r.Context(), s.svc, s.cred, bucket); err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			writeS3Error(w, r, http.StatusNotFound, codeNoSuchBucket, "bucket does not exist")
 			return
@@ -199,14 +251,19 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request, bucket str
 		writeS3Error(w, r, http.StatusBadRequest, codeInvalidBucketName, err.Error())
 		return
 	}
-	if _, err := s.svc.Nodes.FindChildByName(r.Context(), rootID, bucket); err == nil {
+	parentID, err := namespaceParentID(r.Context(), s.svc, s.cred, true)
+	if err != nil {
+		writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
+		return
+	}
+	if _, err := s.svc.Nodes.FindChildByName(r.Context(), parentID, bucket); err == nil {
 		writeS3Error(w, r, http.StatusConflict, codeBucketAlreadyOwned, "bucket already exists")
 		return
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		writeS3Error(w, r, http.StatusInternalServerError, codeInternalError, err.Error())
 		return
 	}
-	if _, err := s.svc.Mkdir(r.Context(), rootID, bucket); err != nil {
+	if _, err := s.svc.Mkdir(r.Context(), parentID, bucket); err != nil {
 		writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 		return
 	}
@@ -218,7 +275,7 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request, bucket str
 func (s *Server) listObjects(w http.ResponseWriter, r *http.Request, bucket string) {
 	ctx := r.Context()
 	q := r.URL.Query()
-	bNode, err := bucketNodeOf(ctx, s.svc, bucket)
+	bNode, err := bucketNodeIn(ctx, s.svc, s.cred, bucket)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			writeS3Error(w, r, http.StatusNotFound, codeNoSuchBucket, "bucket does not exist")
@@ -432,7 +489,7 @@ func (s *Server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 func (s *Server) postObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
 	q := r.URL.Query()
 	if _, ok := q["uploads"]; ok {
-		if _, err := bucketNodeOf(r.Context(), s.svc, bucket); err != nil {
+		if _, err := bucketNodeIn(r.Context(), s.svc, s.cred, bucket); err != nil {
 			writeS3Error(w, r, http.StatusNotFound, codeNoSuchBucket, "bucket does not exist")
 			return
 		}
@@ -440,7 +497,7 @@ func (s *Server) postObject(w http.ResponseWriter, r *http.Request, bucket, key 
 			writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 			return
 		}
-		uploadID, err := s.multipart.create(bucket, key, r.Header.Get("Content-Type"))
+		uploadID, err := s.multipart.create(s.cred.namespaceKey(), bucket, key, r.Header.Get("Content-Type"))
 		if err != nil {
 			writeS3Error(w, r, http.StatusInternalServerError, codeInternalError, err.Error())
 			return
@@ -458,7 +515,7 @@ func (s *Server) postObject(w http.ResponseWriter, r *http.Request, bucket, key 
 func (s *Server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
 	q := r.URL.Query()
 	if uploadID := q.Get("uploadId"); uploadID != "" {
-		if _, err := s.multipart.getForObject(uploadID, bucket, key); err != nil {
+		if _, err := s.multipart.getForObject(uploadID, s.cred.namespaceKey(), bucket, key); err != nil {
 			writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 			return
 		}
@@ -477,7 +534,7 @@ func (s *Server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, ke
 }
 
 func (s *Server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key, uploadID, partNoRaw string) {
-	if _, err := s.multipart.getForObject(uploadID, bucket, key); err != nil {
+	if _, err := s.multipart.getForObject(uploadID, s.cred.namespaceKey(), bucket, key); err != nil {
 		writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 		return
 	}
@@ -496,7 +553,7 @@ func (s *Server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 }
 
 func (s *Server) completeMultipart(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {
-	up, err := s.multipart.getForObject(uploadID, bucket, key)
+	up, err := s.multipart.getForObject(uploadID, s.cred.namespaceKey(), bucket, key)
 	if err != nil {
 		writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 		return
@@ -540,7 +597,7 @@ func (s *Server) storeObject(ctx context.Context, bucket, key, contentType strin
 		return domain.Node{}, err
 	}
 	folderPath, name := splitKey(key)
-	bNode, err := bucketNodeOf(ctx, s.svc, bucket)
+	bNode, err := bucketNodeIn(ctx, s.svc, s.cred, bucket)
 	if err != nil {
 		return domain.Node{}, err
 	}

@@ -12,6 +12,7 @@ import {
   listFiles,
   listShares,
   listTrash,
+  loginWithPasskey,
   logout,
   me,
   moveNodes,
@@ -26,9 +27,11 @@ import {
   setupStatus,
   setupTelegram,
   signIn,
+  passkeySupported,
   type Node,
   type ShareInfo,
   type User,
+  unlockWithTOTP,
   uploadFile,
   validateAccessKey,
 } from "./api";
@@ -63,6 +66,8 @@ type ConfirmState = {
 
 export default function App() {
   const [accessKeyRequired, setAccessKeyRequired] = useState(true);
+  const [passkeyAvailable, setPasskeyAvailable] = useState(false);
+  const [totpAvailable, setTotpAvailable] = useState(false);
   const [accessReady, setAccessReady] = useState(false);
   const [accessDraft, setAccessDraft] = useState("");
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
@@ -143,6 +148,8 @@ export default function App() {
         if (cancelled) return;
         const required = s.access_key_required !== false;
         setAccessKeyRequired(required);
+        setPasskeyAvailable(Boolean(s.passkey_available));
+        setTotpAvailable(Boolean(s.totp_available));
         if (!required) {
           setAccessReady(true);
           return;
@@ -255,6 +262,34 @@ export default function App() {
     } catch (e) {
       clearAccessKey();
       setAccessReady(false);
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onUnlockWithPasskey() {
+    setError("");
+    setBusy(true);
+    try {
+      const unlockToken = await loginWithPasskey();
+      setAccessKey(unlockToken);
+      setAccessReady(true);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onUnlockWithTOTP(code: string) {
+    setError("");
+    setBusy(true);
+    try {
+      const unlockToken = await unlockWithTOTP(code);
+      setAccessKey(unlockToken);
+      setAccessReady(true);
+    } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -811,6 +846,10 @@ export default function App() {
         onChange={setAccessDraft}
         onSubmit={onUnlockAccess}
         showAdvanced={accessKeyRequired}
+        showPasskey={passkeyAvailable && passkeySupported()}
+        showTotp={totpAvailable}
+        onPasskey={onUnlockWithPasskey}
+        onTotp={onUnlockWithTOTP}
       />
     );
   }
@@ -941,7 +980,7 @@ export default function App() {
       <PromptDialog
         open={mkdirOpen}
         title="New folder"
-        description="Give your new folder a cozy name."
+        description="Give your new folder a name in the vault."
         label="Folder name"
         placeholder="e.g. Vacation photos"
         confirmLabel="Create folder"

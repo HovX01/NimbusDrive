@@ -86,7 +86,7 @@ export function UploadPanel({ jobs, onClose, onDismiss, onRetry }: Props) {
             {allSettled
               ? failed
                 ? `${failed} upload${failed === 1 ? "" : "s"} failed`
-                : "Upload complete — all cozy!"
+                : "Upload complete — sealed in the vault"
               : `Uploading ${Math.min(done + failed + 1, jobs.length)} of ${jobs.length}`}
           </p>
           <p className="text-xs text-muted-foreground">

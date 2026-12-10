@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bot, Check, Copy, Loader2, Upload } from "lucide-react";
+import { Bot, Check, Copy, Loader2, Plus, Upload } from "lucide-react";
 import {
   addSocialCookieConnection,
   disconnectSocialConnection,
@@ -11,6 +11,10 @@ import {
   startBackup,
   fetchS3Settings,
   saveS3Settings,
+  createS3Credential,
+  rotateS3Credential,
+  deleteS3Credential,
+  type S3Credential,
   listBots,
   listSocialConnections,
   setBotAllowed,
@@ -24,6 +28,8 @@ import {
 import { cn } from "@/lib/utils";
 import { copyText } from "../lib/clipboard";
 import { PageHeader } from "./PageHeader";
+import { SecuritySettings } from "./SecuritySettings";
+import { IPGuardSettings } from "./IPGuardSettings";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -96,9 +102,12 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
     region: string;
     accessKey: string;
     secretKey: string;
+    credentials: S3Credential[];
     endpoint: string;
     rclone: string;
   } | null>(null);
+  const [newCredLabel, setNewCredLabel] = useState("");
+  const [newCredReadOnly, setNewCredReadOnly] = useState(false);
   const [s3Region, setS3Region] = useState("us-east-1");
   const [s3Busy, setS3Busy] = useState(false);
   const [s3Message, setS3Message] = useState("");
@@ -151,6 +160,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
         region: s.region,
         accessKey: s.access_key,
         secretKey: s.secret_key,
+        credentials: s.credentials ?? [],
         endpoint: s.endpoint,
         rclone: s.rclone,
       }))
@@ -318,6 +328,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
     region: string;
     access_key: string;
     secret_key: string;
+    credentials?: S3Credential[];
     endpoint: string;
     rclone: string;
   }) {
@@ -326,10 +337,78 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
       region: s.region,
       accessKey: s.access_key,
       secretKey: s.secret_key,
+      credentials: s.credentials ?? [],
       endpoint: s.endpoint,
       rclone: s.rclone,
     });
     setS3Region(s.region);
+  }
+
+  async function refreshS3Settings() {
+    applyS3Settings(await fetchS3Settings(token));
+  }
+
+  function rcloneFor(cred: S3Credential): string {
+    if (!s3) return "";
+    const remote = cred.primary
+      ? "nimbus"
+      : `nimbus-${cred.label.trim().toLowerCase().split(/\s+/).join("-") || cred.id}`;
+    return `[${remote}]\ntype = s3\nprovider = Other\nenv_auth = false\naccess_key_id = ${cred.access_key}\nsecret_access_key = ${cred.secret_key}\nregion = ${s3.region}\nendpoint = ${s3.endpoint}\npath_style_address = true`;
+  }
+
+  async function handleCreateS3Credential() {
+    setS3Busy(true);
+    setS3Error("");
+    setS3Message("");
+    try {
+      const cred = await createS3Credential(token, { label: newCredLabel.trim(), read_only: newCredReadOnly });
+      setNewCredLabel("");
+      setNewCredReadOnly(false);
+      await refreshS3Settings();
+      setS3Message(`Credential "${cred.label}" created. Save its secret key now — point its S3 client at this endpoint; it only sees its own buckets.`);
+    } catch (e) {
+      setS3Error((e as Error).message);
+    } finally {
+      setS3Busy(false);
+    }
+  }
+
+  async function handleRotateS3Credential(cred: S3Credential) {
+    if (!window.confirm(`Regenerate keys for "${cred.label}"? Its existing S3 clients will stop working until reconfigured.`)) return;
+    setS3Busy(true);
+    setS3Error("");
+    setS3Message("");
+    try {
+      await rotateS3Credential(token, cred.id);
+      await refreshS3Settings();
+      setS3Message(`Keys regenerated for "${cred.label}".`);
+    } catch (e) {
+      setS3Error((e as Error).message);
+    } finally {
+      setS3Busy(false);
+    }
+  }
+
+  async function handleDeleteS3Credential(cred: S3Credential) {
+    if (!window.confirm(`Revoke credential "${cred.label}"? Its clients lose access immediately. Its bucket folders and objects are kept in the drive.`)) return;
+    setS3Busy(true);
+    setS3Error("");
+    setS3Message("");
+    try {
+      await deleteS3Credential(token, cred.id);
+      await refreshS3Settings();
+      setS3Message(`Credential "${cred.label}" revoked. Its buckets were kept.`);
+    } catch (e) {
+      setS3Error((e as Error).message);
+    } finally {
+      setS3Busy(false);
+    }
+  }
+
+  async function copyS3CredentialRclone(cred: S3Credential) {
+    const ok = await copyText(rcloneFor(cred));
+    if (ok) setS3Message(`rclone config for "${cred.label}" copied.`);
+    else setS3Error("Copy blocked by the browser. Select the text manually.");
   }
 
   async function handleSaveS3Region() {
@@ -427,12 +506,18 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
       <PageHeader title="Settings" description="Storage API, backups, connected accounts and Telegram bots." />
 
       <Tabs defaultValue="storage" className="w-full">
-        <TabsList className="grid w-full max-w-xl grid-cols-4">
+        <TabsList className="grid w-full max-w-2xl grid-cols-5">
           <TabsTrigger value="storage">Storage</TabsTrigger>
+          <TabsTrigger value="security">Security</TabsTrigger>
           <TabsTrigger value="backup">Backup</TabsTrigger>
           <TabsTrigger value="social">Accounts</TabsTrigger>
           <TabsTrigger value="bots">Bots</TabsTrigger>
         </TabsList>
+
+        <TabsContent value="security" className="grid gap-4">
+          <IPGuardSettings token={token} />
+          <SecuritySettings token={token} />
+        </TabsContent>
 
         <TabsContent value="storage" className="grid max-w-3xl gap-4">
           {loading ? (
@@ -530,6 +615,54 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                       <Button disabled={s3Busy} onClick={() => void handleSaveS3Region()}>Save region</Button>
                       <Button variant="outline" disabled={s3Busy} onClick={() => void copyS3Rclone()}>Copy rclone config</Button>
                       <Button variant="outline" disabled={s3Busy} onClick={() => void handleRotateS3Keys()}>Regenerate keys</Button>
+                    </div>
+
+                    <div className="grid gap-3 border-t pt-4">
+                      <div>
+                        <Label>Credentials</Label>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Each credential has its own isolated buckets — the same bucket name can exist
+                          under different credentials. The primary credential above keeps the existing
+                          top-level buckets.
+                        </p>
+                      </div>
+                      {s3.credentials.map((cred) => (
+                        <div key={cred.id} className="grid gap-2 rounded-xl bg-muted/50 px-3 py-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="min-w-0 truncate text-sm font-medium">{cred.label}</span>
+                            {cred.primary && <Badge variant="secondary">Primary</Badge>}
+                            {cred.read_only && <Badge variant="muted">Read-only</Badge>}
+                            <span className="ml-auto flex flex-wrap gap-1.5">
+                              <Button variant="outline" size="sm" disabled={s3Busy} onClick={() => void copyS3CredentialRclone(cred)}>Copy rclone</Button>
+                              <Button variant="outline" size="sm" disabled={s3Busy} onClick={() => void handleRotateS3Credential(cred)}>Rotate</Button>
+                              {!cred.primary && (
+                                <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" disabled={s3Busy} onClick={() => void handleDeleteS3Credential(cred)}>Revoke</Button>
+                              )}
+                            </span>
+                          </div>
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <Input value={cred.access_key} readOnly className="font-mono text-xs" aria-label={`Access key for ${cred.label}`} />
+                            <Input type={showS3Secret ? "text" : "password"} value={cred.secret_key} readOnly className="font-mono text-xs" aria-label={`Secret key for ${cred.label}`} />
+                          </div>
+                        </div>
+                      ))}
+                      <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
+                        <Input
+                          value={newCredLabel}
+                          onChange={(e) => setNewCredLabel(e.target.value)}
+                          placeholder="Credential label (e.g. arcane, laptop backup)"
+                          aria-label="New credential label"
+                          onKeyDown={(e) => { if (e.key === "Enter") void handleCreateS3Credential(); }}
+                        />
+                        <label className="flex cursor-pointer items-center gap-2 text-sm">
+                          <Switch checked={newCredReadOnly} onCheckedChange={setNewCredReadOnly} />
+                          Read-only
+                        </label>
+                        <Button disabled={s3Busy} onClick={() => void handleCreateS3Credential()}>
+                          {s3Busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus />}
+                          Add credential
+                        </Button>
+                      </div>
                     </div>
                   </CardContent>
                 </Card>

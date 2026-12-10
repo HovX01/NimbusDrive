@@ -4,7 +4,9 @@ import {
   createS3Bucket,
   fetchS3BucketObjects,
   fetchS3Buckets,
+  fetchS3Settings,
   type S3Bucket,
+  type S3Credential,
   type S3Object,
 } from "../api";
 import { cn } from "@/lib/utils";
@@ -16,6 +18,7 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
+import { Select } from "./ui/select";
 import { Separator } from "./ui/separator";
 import { Skeleton } from "./ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
@@ -43,12 +46,14 @@ function shortDate(iso: string): string {
 
 export function S3BucketsPage({ token }: Props) {
   const [buckets, setBuckets] = useState<S3Bucket[]>([]);
+  const [credentials, setCredentials] = useState<S3Credential[]>([]);
+  const [newBucketCredId, setNewBucketCredId] = useState("");
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [openBucket, setOpenBucket] = useState<string | null>(null);
+  const [openBucket, setOpenBucket] = useState<S3Bucket | null>(null);
   const [objects, setObjects] = useState<S3Object[] | null>(null);
   const [objectsLoading, setObjectsLoading] = useState(false);
   const [uploadHint, setUploadHint] = useState("");
@@ -56,6 +61,14 @@ export function S3BucketsPage({ token }: Props) {
 
   useEffect(() => {
     void refresh();
+    fetchS3Settings(token)
+      .then((s) => {
+        const creds = s.credentials ?? [];
+        setCredentials(creds);
+        const primary = creds.find((c) => c.primary) ?? creds[0];
+        if (primary) setNewBucketCredId(primary.id);
+      })
+      .catch(() => undefined);
   }, [token]);
 
   async function refresh() {
@@ -78,9 +91,10 @@ export function S3BucketsPage({ token }: Props) {
     setError("");
     setMessage("");
     try {
-      const bucket = await createS3Bucket(token, trimmed);
+      const bucket = await createS3Bucket(token, trimmed, newBucketCredId || undefined);
       setName("");
-      setMessage(`Bucket "${bucket.name}" created. Upload to it with rclone or aws-cli.`);
+      const owner = bucket.credential_label && !bucket.primary ? ` for credential "${bucket.credential_label}"` : "";
+      setMessage(`Bucket "${bucket.name}"${owner} created. Upload to it with rclone or aws-cli using that credential's keys.`);
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -89,13 +103,13 @@ export function S3BucketsPage({ token }: Props) {
     }
   }
 
-  function openDetail(bucket: string) {
+  function openDetail(bucket: S3Bucket) {
     setOpenBucket(bucket);
     setObjects(null);
     setUploadHint("");
     setError("");
     setObjectsLoading(true);
-    fetchS3BucketObjects(token, bucket)
+    fetchS3BucketObjects(token, bucket.name, bucket.credential_id)
       .then((r) => {
         setObjects(r.items ?? []);
         setUploadHint(r.upload);
@@ -118,11 +132,11 @@ export function S3BucketsPage({ token }: Props) {
   return (
     <div className="grid gap-5">
       <PageHeader
-        title={openBucket ? openBucket : "S3 Buckets"}
+        title={openBucket ? openBucket.name : "S3 Buckets"}
         description={
           openBucket
-            ? "Objects stored in this bucket via the S3-compatible gateway."
-            : "Each bucket is a top-level folder. Create one, then point your S3 client at it."
+            ? `Objects stored in this bucket via the S3-compatible gateway${openBucket.credential_label ? ` (credential "${openBucket.credential_label}")` : ""}.`
+            : "Buckets belong to a credential; the same bucket name can exist under different credentials. Create one, then point your S3 client at it with that credential's keys."
         }
         actions={
           openBucket ? (
@@ -179,6 +193,20 @@ export function S3BucketsPage({ token }: Props) {
       ) : (
         <div className="grid gap-5">
           <div className="grid max-w-xl gap-1.5">
+            <Label htmlFor="bucket-credential">Credential</Label>
+            <Select
+              id="bucket-credential"
+              value={newBucketCredId}
+              onChange={(e) => setNewBucketCredId(e.target.value)}
+              disabled={credentials.length === 0}
+            >
+              {credentials.length === 0 && <option value="">Primary</option>}
+              {credentials.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}{c.primary ? " (primary)" : ""}{c.read_only ? " — read-only" : ""}
+                </option>
+              ))}
+            </Select>
             <Label htmlFor="bucket-name">New bucket</Label>
             <div className="flex gap-2">
               <Input
@@ -195,7 +223,7 @@ export function S3BucketsPage({ token }: Props) {
                 Create
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">Lowercase letters, numbers, dots and hyphens · 3–63 characters.</p>
+            <p className="text-xs text-muted-foreground">Lowercase letters, numbers, dots and hyphens · 3–63 characters. The same name under another credential is a different bucket.</p>
           </div>
 
           <Separator />
@@ -217,13 +245,14 @@ export function S3BucketsPage({ token }: Props) {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
+                  <TableHead className="hidden sm:table-cell">Credential</TableHead>
                   <TableHead className="hidden sm:table-cell">Created</TableHead>
                   <TableHead className="w-[80px] text-right">Objects</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {buckets.map((b) => (
-                  <TableRow key={b.name} className="cursor-pointer" onClick={() => openDetail(b.name)}>
+                  <TableRow key={`${b.credential_id ?? "primary"}:${b.name}`} className="cursor-pointer" onClick={() => openDetail(b)}>
                     <TableCell>
                       <span className="flex items-center gap-2.5">
                         <span className="grid h-7 w-7 place-items-center rounded-lg bg-amber-100 text-amber-600">
@@ -231,6 +260,9 @@ export function S3BucketsPage({ token }: Props) {
                         </span>
                         <span className="font-medium">{b.name}</span>
                       </span>
+                    </TableCell>
+                    <TableCell className="hidden text-muted-foreground sm:table-cell">
+                      <Badge variant="muted">{b.credential_label || "Primary"}</Badge>
                     </TableCell>
                     <TableCell className="hidden text-muted-foreground sm:table-cell">
                       <Badge variant="muted">{shortDate(b.created_at)}</Badge>

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
+	"github.com/vrc/nimbus/internal/domain"
 )
 
 type Config struct {
@@ -46,6 +47,17 @@ type Config struct {
 	S3Enabled             bool
 	S3Port                string
 	S3Region              string
+	// IP guard: see internal/app.IPGuard. Mode is off|monitor|enforce.
+	IPGuardMode    string
+	IPAllowlist    []string // NIMBUS_IP_ALLOWLIST (IPs/CIDRs, always allowed)
+	IPBlocklist    []string // NIMBUS_IP_BLOCKLIST (IPs/CIDRs, always blocked)
+	TrustedProxies []string // NIMBUS_TRUSTED_PROXIES (empty = loopback+private defaults)
+	// Telegram alert delivery for new-IP reports. Resolved with fallbacks:
+	// NIMBUS_IP_ALERT_* first, then the storage Bot API settings. When no
+	// bot token/chat is configured, alerts go to Saved Messages via MTProto.
+	IPAlertBotToken  string
+	IPAlertChatID    string
+	IPAlertBotAPIURL string
 }
 
 func Load() (Config, error) {
@@ -84,6 +96,16 @@ func Load() (Config, error) {
 		S3Enabled:             getenvBool("NIMBUS_S3_ENABLED", false),
 		S3Port:                getenv("NIMBUS_S3_PORT", "9091"),
 		S3Region:              strings.TrimSpace(os.Getenv("NIMBUS_S3_REGION")),
+		IPGuardMode:           strings.ToLower(getenv("NIMBUS_IP_GUARD_MODE", "monitor")),
+		IPAllowlist:           splitCSV(os.Getenv("NIMBUS_IP_ALLOWLIST")),
+		IPBlocklist:           splitCSV(os.Getenv("NIMBUS_IP_BLOCKLIST")),
+		TrustedProxies:        splitCSV(firstNonEmptyEnv("NIMBUS_TRUSTED_PROXIES", "TRUSTED_PROXIES", "TRUST_PROXY")),
+		IPAlertBotToken:       firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"),
+		IPAlertChatID:         firstNonEmptyEnv("NIMBUS_IP_ALERT_CHAT_ID", "TELEGRAM_STORAGE_CHAT_ID"),
+		IPAlertBotAPIURL:      strings.TrimRight(firstNonEmptyEnv("NIMBUS_IP_ALERT_BOT_API_URL", "TELEGRAM_BOT_API_URL"), "/"),
+	}
+	if cfg.IPAlertBotAPIURL == "" {
+		cfg.IPAlertBotAPIURL = "https://api.telegram.org"
 	}
 
 	if id := strings.TrimSpace(os.Getenv("TELEGRAM_API_ID")); id != "" {
@@ -186,7 +208,49 @@ func Load() (Config, error) {
 		cfg.S3Region = "us-east-1"
 	}
 
+	switch cfg.IPGuardMode {
+	case "off", "monitor", "enforce":
+	default:
+		return Config{}, fmt.Errorf("NIMBUS_IP_GUARD_MODE must be off, monitor or enforce (got %q)", cfg.IPGuardMode)
+	}
+	var err error
+	if cfg.IPAllowlist, err = normalizeNetworkList("NIMBUS_IP_ALLOWLIST", cfg.IPAllowlist); err != nil {
+		return Config{}, err
+	}
+	if cfg.IPBlocklist, err = normalizeNetworkList("NIMBUS_IP_BLOCKLIST", cfg.IPBlocklist); err != nil {
+		return Config{}, err
+	}
+	if cfg.TrustedProxies, err = normalizeNetworkList("NIMBUS_TRUSTED_PROXIES", cfg.TrustedProxies); err != nil {
+		return Config{}, err
+	}
+
 	return cfg, nil
+}
+
+// normalizeNetworkList validates IP/CIDR entries and returns canonical forms.
+func normalizeNetworkList(envName string, values []string) ([]string, error) {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		normalized, err := domain.NormalizeIPNetwork(value)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", envName, err)
+		}
+		out = append(out, normalized)
+	}
+	return out, nil
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, key := range keys {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func loadOrCreateSecretFile(dataDir, name string) (string, error) {

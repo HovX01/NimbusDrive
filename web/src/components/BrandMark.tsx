@@ -11,8 +11,8 @@ export function BrandMark({ large = false, showWordmark = true, sub }: Props) {
     <div className="flex items-center gap-2.5">
       <img
         className={cn(
-          "rounded-xl object-cover ring-1 ring-border shadow-xs",
-          large ? "h-10 w-10" : "h-7 w-7 rounded-lg",
+          "object-cover ring-1 ring-primary/40 shadow-[0_0_18px_-4px_oklch(0.72_0.135_222/0.7)]",
+          large ? "h-10 w-10 rounded-xl" : "h-7 w-7 rounded-lg",
         )}
         src="/logo.png"
         alt="Nimbus"
@@ -23,16 +23,14 @@ export function BrandMark({ large = false, showWordmark = true, sub }: Props) {
         <span className="flex flex-col leading-none">
           <span
             className={cn(
-              "font-semibold tracking-tight text-foreground",
-              large ? "text-[19px]" : "text-[15px]",
+              "font-display font-extrabold tracking-tight text-foreground",
+              large ? "text-[21px]" : "text-[16px]",
             )}
           >
             Nimbus
           </span>
           {sub ? (
-            <span className="text-xs text-muted-foreground">{sub}</span>
-          ) : large ? (
-            <span className="text-xs text-muted-foreground">Your cozy cloud drive</span>
+            <span className="mt-1 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">{sub}</span>
           ) : null}
         </span>
       )}

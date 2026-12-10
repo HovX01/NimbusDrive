@@ -503,7 +503,7 @@ export function DriveShell(props: Props) {
       {navGroups.map((group) => (
         <nav key={group.label} className="grid gap-0.5" aria-label={group.label}>
           <p className={cn(
-            "px-3 pb-1 pt-2 text-xs font-medium text-muted-foreground",
+            "px-3 pb-1.5 pt-3 font-mono text-[10px] font-medium uppercase tracking-[0.22em] text-muted-foreground/80",
             collapsible && collapsed && "lg:hidden",
           )}>
             {group.label}
@@ -519,8 +519,8 @@ export function DriveShell(props: Props) {
                   "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors max-lg:min-h-11",
                   collapsible && collapsed && "lg:gap-0 lg:justify-center lg:px-0 lg:py-2.5",
                   item.active
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                    ? "bg-primary/15 text-foreground shadow-[inset_0_0_0_1px_oklch(0.72_0.135_222/0.35)] [&_svg]:text-primary"
+                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                 )}
               >
                 <item.icon className="h-4 w-4 shrink-0" />
@@ -559,7 +559,7 @@ export function DriveShell(props: Props) {
         <aside
           aria-label="Sidebar"
           className={cn(
-            "hidden min-w-0 flex-col gap-2 border-r bg-card p-3 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:overflow-y-auto lg:overflow-x-hidden",
+            "vault-glass hidden min-w-0 flex-col gap-2 border-r border-primary/10 p-3 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:overflow-y-auto lg:overflow-x-hidden",
             collapsed && "lg:w-[72px]",
           )}
         >
@@ -610,11 +610,11 @@ export function DriveShell(props: Props) {
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 id="drive-search"
-                placeholder={trashMode ? "Trash isn’t searchable" : "Search your cozy drive…"}
+                placeholder={trashMode ? "Trash isn’t searchable" : "Search the vault…"}
                 value={query}
                 disabled={trashMode}
                 onChange={(e) => setQuery(e.target.value)}
-                className="rounded-full bg-card pl-10 pr-10 shadow-xs"
+                className="h-11 rounded-full bg-muted/50 pl-10 pr-10 shadow-none transition-colors focus-visible:bg-card"
               />
               {query && (
                 <button
@@ -631,7 +631,7 @@ export function DriveShell(props: Props) {
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="inline-flex rounded-full border bg-card p-0.5 shadow-xs" role="group" aria-label="View mode">
+              <div className="inline-flex rounded-full border bg-muted/50 p-0.5" role="group" aria-label="View mode">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
@@ -640,7 +640,7 @@ export function DriveShell(props: Props) {
                       onClick={() => setView("grid")}
                       className={cn(
                         "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors",
-                        view === "grid" ? "bg-muted shadow-xs" : "text-muted-foreground hover:text-foreground",
+                        view === "grid" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
                       )}
                     >
                       <LayoutGrid className="h-3.5 w-3.5" />
@@ -657,7 +657,7 @@ export function DriveShell(props: Props) {
                       onClick={() => setView("list")}
                       className={cn(
                         "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors",
-                        view === "list" ? "bg-muted shadow-xs" : "text-muted-foreground hover:text-foreground",
+                        view === "list" ? "bg-primary text-primary-foreground shadow" : "text-muted-foreground hover:text-foreground",
                       )}
                     >
                       <ListIcon className="h-3.5 w-3.5" />
@@ -720,7 +720,7 @@ export function DriveShell(props: Props) {
                     className={cn(
                       "rounded-lg px-2 py-1 text-sm font-medium transition-colors",
                       i === trail.length - 1 ? "text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                      crumbDrop === i && "bg-sky-100 text-sky-700",
+                      crumbDrop === i && "bg-primary/20 text-primary",
                     )}
                   >
                     {c.name}
@@ -732,8 +732,8 @@ export function DriveShell(props: Props) {
 
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2.5">
             <div>
-              <h1 className="text-[clamp(1.6rem,2.6vw,2.1rem)] font-semibold tracking-tight">{pageTitle}</h1>
-              <p className="text-sm text-muted-foreground">
+              <h1 className="font-display text-[clamp(1.9rem,3vw,2.6rem)] font-extrabold leading-none tracking-tight">{pageTitle}</h1>
+              <p className="mt-2 font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
                 {pageMeta}
                 {selectionMode && (
                   <Badge variant="secondary" className="ml-2">
@@ -776,11 +776,11 @@ export function DriveShell(props: Props) {
             </Alert>
           )}
 
-          <section className={cn("relative min-h-[280px] flex-1 rounded-2xl transition-colors", dragOver && "bg-sky-50 ring-2 ring-sky-500/40")}>
+          <section className={cn("relative min-h-[280px] flex-1 rounded-2xl transition-colors", dragOver && "bg-primary/10 ring-2 ring-primary/50")}>
             {dragOver && !searchingMode && (
-              <div className="pointer-events-none absolute inset-0 z-10 grid place-content-center gap-2 rounded-2xl border-2 border-dashed border-sky-500 bg-white/80 text-center">
-                <CloudUpload className="mx-auto h-7 w-7 text-sky-600" />
-                <strong className="tracking-tight">Drop files to upload</strong>
+              <div className="pointer-events-none absolute inset-0 z-10 grid place-content-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-background/85 text-center backdrop-blur-sm">
+                <CloudUpload className="mx-auto h-7 w-7 text-primary" />
+                <strong className="font-display tracking-tight">Drop files into the vault</strong>
               </div>
             )}
             {(busy && items.length === 0 && !searchingMode) ||
@@ -795,18 +795,18 @@ export function DriveShell(props: Props) {
               </div>
             ) : displayed.length === 0 ? (
               <Card className="grid gap-2 p-8">
-                <span className="grid h-12 w-12 place-items-center rounded-2xl bg-muted text-muted-foreground">
+                <span className="vault-glow grid h-12 w-12 place-items-center rounded-xl bg-primary/15 text-primary">
                   {searchingMode ? <SearchX className="h-5 w-5" /> : <FolderOpen className="h-5 w-5" />}
                 </span>
                 <h2 className="text-lg font-semibold tracking-tight">
-                  {trashMode ? "Trash is empty" : searchingMode ? (searchError ? "Search unavailable" : "No results") : "This folder is empty"}
+                  {trashMode ? "Trash is empty" : searchingMode ? (searchError ? "Search unavailable" : "No results") : "The vault shelf is empty"}
                 </h2>
                 <p className="text-sm text-muted-foreground">
                   {trashMode
-                    ? "Deleted files and folders will rest here. Cozy, right?"
+                    ? "Deleted files and folders rest here until you clear them."
                     : searchingMode
                     ? searchError || `Nothing matched “${query.trim()}”. Try another word?`
-                    : "Upload files or create a folder to get started — you’ve got this!"}
+                    : "Upload files, create a folder, or fetch a link — they’ll sleep in Telegram and wake here."}
                 </p>
                 {searchingMode && !trashMode && searchError && (
                   <Button variant="outline" className="w-fit" onClick={() => setSearchAttempt((n) => n + 1)}>
@@ -1010,18 +1010,19 @@ export function DriveShell(props: Props) {
 
           <div className="mt-3 hidden items-center gap-2 text-xs text-muted-foreground lg:flex">
             <Settings2 className="h-3.5 w-3.5" />
-            Tip: drag files anywhere to upload · press Ctrl/⌘+A to select all · ← → to browse previews.
+            Drop files anywhere to upload · Ctrl/⌘+A selects all · ← → browses previews.
           </div>
           </>
           )}
           </HeaderLeadingContext.Provider>
         </div>
 
+        <div aria-hidden className="pointer-events-none fixed inset-x-0 bottom-[68px] z-30 h-12 bg-gradient-to-t from-background to-transparent lg:hidden" />
         {/* Mobile dock */}
         <nav
           aria-label="Quick actions"
           className={cn(
-            "fixed inset-x-3 bottom-3 z-40 grid grid-cols-3 gap-1 rounded-2xl border bg-card/95 p-1.5 shadow-xl backdrop-blur transition-transform lg:hidden",
+            "fixed inset-x-3 bottom-3 z-40 grid grid-cols-3 gap-1 rounded-xl border border-primary/20 bg-popover p-1.5 shadow-2xl transition-transform lg:hidden",
             dockHidden && !dockSheet && "translate-y-[120%]",
           )}
         >

@@ -52,6 +52,26 @@ Obtain via `POST /api/v1/auth/sign-in` or `POST /api/v1/auth/resume`.
 
 JWT is required for `/auth/me`, `/auth/logout`, `/settings/storage`.
 
+### Passkey / TOTP unlock (alternative to the access key)
+
+After signing in once, enable a passkey and/or an authenticator-app (TOTP)
+code in **Settings → Security**. On later visits you can unlock the
+access-key gate with either instead of pasting `access.secret`; Telegram
+sign-in itself is unchanged (the existing Telegram session still resumes).
+A successful passkey/TOTP verification returns a short-lived `unlock_token`
+JWT — send it as `X-Nimbus-Access` in place of the access secret. It satisfies
+only the gate; it is not an API session token.
+
+```http
+POST /api/v1/auth/passkey/options   -> { challenge_id, options }
+POST /api/v1/auth/passkey/verify    -> { unlock_token }
+POST /api/v1/auth/totp/verify       -> { unlock_token }   # { "code": "123456" }
+```
+
+Passkeys require a WebAuthn secure context (HTTPS or localhost). TOTP codes
+are single-use, and failed attempts are rate-limited per client IP
+(5 failures lock the IP for 10 minutes).
+
 ---
 
 ## Errors
@@ -491,9 +511,28 @@ A pre-import safety copy of the live database is written to `/data/import-backup
 | POST | `/api/v1/auth/send-code` | Start phone login |
 | POST | `/api/v1/auth/sign-in` | Submit OTP code |
 | POST | `/api/v1/auth/resume` | Session → JWT |
+| POST | `/api/v1/auth/passkey/options` | Public — start passkey unlock |
+| POST | `/api/v1/auth/passkey/verify` | Finish passkey unlock → `unlock_token` |
+| POST | `/api/v1/auth/totp/verify` | TOTP code → `unlock_token` |
+| GET | `/api/v1/auth/security` | Passkeys + TOTP status (JWT) |
+| POST | `/api/v1/auth/passkeys/options` | Start passkey registration (JWT) |
+| POST | `/api/v1/auth/passkeys/verify` | Finish passkey registration (JWT) |
+| PATCH | `/api/v1/auth/passkeys/{id}` | Rename passkey (JWT) |
+| DELETE | `/api/v1/auth/passkeys/{id}` | Delete passkey (JWT) |
+| POST | `/api/v1/auth/totp/enroll/options` | Start TOTP enrollment (JWT) |
+| POST | `/api/v1/auth/totp/enroll/verify` | Confirm TOTP enrollment (JWT) |
+| POST | `/api/v1/auth/totp/disable` | Disable TOTP with current code (JWT) |
 | GET | `/api/v1/auth/me` | Current user (JWT) |
 | POST | `/api/v1/auth/logout` | Logout (JWT) |
 | GET | `/api/v1/settings/storage` | API key + base URL (JWT) |
+| GET | `/api/v1/settings/ip-guard` | IP guard status + entries (JWT) |
+| POST | `/api/v1/settings/ip-guard` | Add IP/CIDR as allow/block (JWT) |
+| POST | `/api/v1/settings/ip-guard/allow-current` | Whitelist the caller's IP (JWT) |
+| POST | `/api/v1/settings/ip-guard/test-alert` | Send a test Telegram alert (JWT) |
+| PATCH | `/api/v1/settings/ip-guard/{id}` | Set allow/block and/or label (JWT) |
+| DELETE | `/api/v1/settings/ip-guard/{id}` | Remove entry — a returning IP is reported again (JWT) |
+
+**IP guard:** new client IPs calling `/api/v1/*` (except public `/share/*`) are stored as `pending` and reported once to the owner's Telegram (Saved Messages, or `NIMBUS_IP_ALERT_*` bot). `NIMBUS_IP_GUARD_MODE=monitor` (default) lets pending IPs keep working until the owner blocks them; `enforce` returns `403 {"error":{"code":"ip_not_allowed"}}` for anything not whitelisted (loopback and `NIMBUS_IP_ALLOWLIST` always pass); blocked IPs get `ip_blocked`. Forwarded headers are honored only from `NIMBUS_TRUSTED_PROXIES` peers (default loopback + private ranges).
 
 ---
 

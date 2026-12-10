@@ -24,9 +24,9 @@ export function PageHeader({ title, description, actions, className }: Props) {
       <div className="min-w-0">
         <div className="flex items-center gap-1.5">
           {leading}
-          <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
+          <h1 className="font-display truncate text-[26px] font-extrabold leading-none tracking-tight sm:text-3xl">{title}</h1>
         </div>
-        {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+        {description && <p className="mt-2 text-sm text-muted-foreground">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </header>

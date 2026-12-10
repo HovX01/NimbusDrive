@@ -147,6 +147,12 @@ END;
 	if err := s.migrateMaintenance(); err != nil {
 		return err
 	}
+	if err := s.migratePasskeys(); err != nil {
+		return err
+	}
+	if err := s.migrateIPGuard(); err != nil {
+		return err
+	}
 	return nil
 }
 

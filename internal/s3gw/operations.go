@@ -61,7 +61,7 @@ func (s *Server) deleteKey(ctx context.Context, bucket, key string) error {
 }
 
 func (s *Server) deleteObjects(w http.ResponseWriter, r *http.Request, bucket string) {
-	if _, err := bucketNodeOf(r.Context(), s.svc, bucket); err != nil {
+	if _, err := bucketNodeIn(r.Context(), s.svc, s.cred, bucket); err != nil {
 		writeS3Error(w, r, errorStatus(err), codeNoSuchBucket, err.Error())
 		return
 	}
@@ -93,7 +93,7 @@ func (s *Server) deleteObjects(w http.ResponseWriter, r *http.Request, bucket st
 }
 
 func (s *Server) deleteBucket(w http.ResponseWriter, r *http.Request, bucket string) {
-	node, err := bucketNodeOf(r.Context(), s.svc, bucket)
+	node, err := bucketNodeIn(r.Context(), s.svc, s.cred, bucket)
 	if err != nil {
 		writeS3Error(w, r, errorStatus(err), codeNoSuchBucket, err.Error())
 		return
@@ -121,7 +121,7 @@ func (s *Server) deleteBucket(w http.ResponseWriter, r *http.Request, bucket str
 	}
 	s.multipart.mu.Lock()
 	for _, up := range s.multipart.uploads {
-		if up.Bucket == bucket {
+		if sameNamespace(up.CredentialID, s.cred.namespaceKey()) && up.Bucket == bucket {
 			nonempty = true
 			break
 		}
@@ -139,7 +139,7 @@ func (s *Server) deleteBucket(w http.ResponseWriter, r *http.Request, bucket str
 }
 
 func (s *Server) listParts(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {
-	up, err := s.multipart.getForObject(uploadID, bucket, key)
+	up, err := s.multipart.getForObject(uploadID, s.cred.namespaceKey(), bucket, key)
 	if err != nil {
 		writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 		return
@@ -171,7 +171,7 @@ func (s *Server) listMultipartUploads(w http.ResponseWriter, r *http.Request, bu
 	result := listMultipartUploadsResult{Bucket: bucket, KeyMarker: q.Get("key-marker"), UploadIDMarker: q.Get("upload-id-marker"), Prefix: q.Get("prefix"), MaxUploads: clampInt(intQueryDefault(q.Get("max-uploads"), 1000), 0, 1000)}
 	s.multipart.mu.Lock()
 	for id, up := range s.multipart.uploads {
-		if up.Bucket == bucket && strings.HasPrefix(up.Key, result.Prefix) && (up.Key > result.KeyMarker || (up.Key == result.KeyMarker && result.UploadIDMarker != "" && id > result.UploadIDMarker)) {
+		if sameNamespace(up.CredentialID, s.cred.namespaceKey()) && up.Bucket == bucket && strings.HasPrefix(up.Key, result.Prefix) && (up.Key > result.KeyMarker || (up.Key == result.KeyMarker && result.UploadIDMarker != "" && id > result.UploadIDMarker)) {
 			result.Uploads = append(result.Uploads, s3Upload{Key: up.Key, UploadID: id, Initiated: iso8601(up.Initiated), StorageClass: "STANDARD"})
 		}
 	}

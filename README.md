@@ -79,7 +79,9 @@ Use `X-Nimbus-Key` (see `data/api.key`) for programmatic access. See [docs/API.m
 
 ### S3 gateway
 
-Enable `NIMBUS_S3_ENABLED=true` and point a path-style S3 client at port `9091` (or its HTTPS reverse proxy). Credentials appear in **Settings > S3 Access**. Buckets map to top-level drive folders; keys map to nested paths.
+Enable `NIMBUS_S3_ENABLED=true` and point a path-style S3 client at port `9091` (or its HTTPS reverse proxy). Credentials appear in **Settings > S3 Access**. Buckets map to drive folders; keys map to nested paths.
+
+Multiple credentials are supported (**Settings > S3 Access > Add credential**). Each credential has an isolated bucket namespace, so different apps/tenants can each own a bucket with the same name (e.g. `photos`) without seeing each other's buckets. The original primary credential is unchanged — same keys, same top-level buckets — and extra credentials can optionally be read-only. Revoking a credential stops its keys immediately but keeps its bucket folders.
 
 Supports bucket create/list/head/delete, object put/get/head/delete/copy, bulk delete, byte ranges, ListObjects v1/v2 pagination, empty objects and trailing-slash directory markers, multipart upload/list/complete/abort, and signed/presigned SigV4 requests. Overwrites publish atomically; failed uploads preserve the previous object. Deleting a marker leaves its children intact.
 
@@ -186,6 +188,8 @@ You can connect multiple accounts for the same provider. Use **Connect browser s
 
 ## Security notes
 
+- **IP guard (whitelist alerts):** every new client IP that calls the API is recorded and reported **once to your Telegram** (Saved Messages of the signed-in account, or `NIMBUS_IP_ALERT_*` bot settings), so you can tell whether it's you. In **Settings → Security** choose **Allow** (keep normal) or **Block** for each IP. Default mode `NIMBUS_IP_GUARD_MODE=monitor` only alerts — nothing is locked out until you block an IP. `enforce` rejects everything not whitelisted (loopback and `NIMBUS_IP_ALLOWLIST` always pass — use that env list as your lockout escape hatch before enabling enforce). `off` disables tracking. `NIMBUS_IP_BLOCKLIST` always blocks. Alerts are capped at 30/hour; entries can be deleted in Settings, after which a returning IP is reported again. Forwarded headers (`X-Forwarded-For`/`X-Real-IP`) are honored only from trusted proxies (`NIMBUS_TRUSTED_PROXIES`; default loopback + private ranges, which covers a same-host/Docker Caddy), so internet clients cannot spoof a whitelisted IP. Public share links and health checks are not IP-gated.
+- **Passkey / TOTP unlock (optional):** after signing in, enable a passkey and/or authenticator-app code in **Settings → Security**. On the unlock screen you can then sign in with your fingerprint/security key or a 6-digit TOTP code instead of pasting the access key — Telegram sign-in itself is unchanged. Passkeys need HTTPS or localhost (WebAuthn secure context); TOTP secrets are stored encrypted, codes are single-use, and repeated failures lock the client IP for 10 minutes.
 - Protect the server like a password vault: it holds your Telegram session (`data/telegram.session`)
 - OAuth access/refresh tokens for connected media accounts are stored in the local SQLite database.
 - Every `/api/v1/*` call requires header `X-Nimbus-Access` matching `data/access.secret` (or `NIMBUS_ACCESS_SECRET`)

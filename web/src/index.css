@@ -29,35 +29,38 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-display: "Manrope", "Inter", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 :root {
-  /* Nimbus — modern minimalist, friendly. Warm paper background, soft ink, calm sky accent. */
-  --background: oklch(0.985 0.005 95);
-  --foreground: oklch(0.22 0.01 260);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.22 0.01 260);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.22 0.01 260);
-  --primary: oklch(0.26 0.02 260);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.955 0.008 95);
-  --secondary-foreground: oklch(0.32 0.015 260);
-  --muted: oklch(0.955 0.008 95);
-  --muted-foreground: oklch(0.52 0.02 260);
-  --accent: oklch(0.94 0.03 250);
-  --accent-foreground: oklch(0.32 0.06 250);
-  --destructive: oklch(0.55 0.19 25);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.9 0.008 95);
-  --input: oklch(0.9 0.008 95);
-  --ring: oklch(0.6 0.12 250);
-  --radius: 0.875rem;
-  /* Chart accents — keep the calm Nimbus family. */
-  --chart-1: oklch(0.6 0.12 250);
-  --chart-2: oklch(0.68 0.11 190);
-  --chart-3: oklch(0.72 0.13 70);
-  --chart-4: oklch(0.62 0.02 260);
+  color-scheme: dark;
+  /* Midnight Vault — files sleep in Telegram channels; the UI is the vault door at night. */
+  --background: oklch(0.165 0.028 258);
+  --foreground: oklch(0.94 0.012 250);
+  --card: oklch(0.205 0.032 259);
+  --card-foreground: oklch(0.94 0.012 250);
+  --popover: oklch(0.225 0.034 259);
+  --popover-foreground: oklch(0.94 0.012 250);
+  --primary: oklch(0.72 0.135 222);
+  --primary-foreground: oklch(0.145 0.035 258);
+  --secondary: oklch(0.26 0.034 259);
+  --secondary-foreground: oklch(0.9 0.02 250);
+  --muted: oklch(0.245 0.03 259);
+  --muted-foreground: oklch(0.74 0.022 250);
+  --accent: oklch(0.31 0.07 232);
+  --accent-foreground: oklch(0.88 0.07 228);
+  --destructive: oklch(0.68 0.19 22);
+  --destructive-foreground: oklch(0.98 0.01 250);
+  --border: oklch(0.32 0.032 259);
+  --input: oklch(0.32 0.032 259);
+  --ring: oklch(0.72 0.135 222);
+  --radius: 0.75rem;
+  --chart-1: oklch(0.72 0.135 222);
+  --chart-2: oklch(0.62 0.17 292);
+  --chart-3: oklch(0.78 0.13 78);
+  --chart-4: oklch(0.72 0.09 185);
 }
 
 @layer base {
@@ -71,19 +74,81 @@
   }
   body {
     background-color: var(--background);
+    /* Night-sky glow: cyan moonlight top-left, violet depth bottom-right. Fixed so panels scroll over it. */
+    background-image:
+      radial-gradient(720px 420px at 12% -8%, oklch(0.72 0.135 222 / 0.16), transparent 62%),
+      radial-gradient(820px 520px at 92% 108%, oklch(0.55 0.16 292 / 0.13), transparent 64%),
+      radial-gradient(1px 1px at 22% 18%, rgb(255 255 255 / 0.65), transparent 100%),
+      radial-gradient(1.5px 1.5px at 68% 9%, rgb(255 255 255 / 0.5), transparent 100%),
+      radial-gradient(1.5px 1.5px at 84% 26%, rgb(255 255 255 / 0.55), transparent 100%),
+      radial-gradient(1px 1px at 45% 32%, rgb(255 255 255 / 0.4), transparent 100%),
+      radial-gradient(1px 1px at 12% 44%, rgb(255 255 255 / 0.35), transparent 100%),
+      radial-gradient(1px 1px at 58% 58%, rgb(255 255 255 / 0.3), transparent 100%),
+      radial-gradient(1.5px 1.5px at 93% 52%, rgb(255 255 255 / 0.4), transparent 100%),
+      radial-gradient(1px 1px at 33% 71%, rgb(255 255 255 / 0.3), transparent 100%);
+    background-attachment: fixed;
     color: var(--foreground);
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     font-feature-settings: "cv11", "ss01";
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: oklch(0.72 0.135 222 / 0.85);
+    color: var(--primary-foreground);
+  }
+  input,
+  textarea {
+    caret-color: var(--ring);
+  }
+  /* Themed scrollbars — part of the vault, not browser defaults. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: oklch(0.4 0.04 259) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: oklch(0.38 0.04 259);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: oklch(0.5 0.07 240);
+    background-clip: padding-box;
   }
 }
 
-/* Friendly helpers */
 @layer utilities {
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
   .nimbus-card-shadow {
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.12);
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 10px 28px -14px rgb(0 0 0 / 0.55);
   }
   .nimbus-card-shadow-lg {
-    box-shadow: 0 12px 40px -12px rgb(0 0 0 / 0.18);
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.06) inset, 0 24px 60px -18px rgb(0 0 0 / 0.7);
+  }
+  /* Vault glass: only for the shell frame and auth door, where depth behind it is the point. */
+  .vault-glass {
+    background: oklch(0.205 0.032 259 / 0.78);
+    backdrop-filter: blur(16px) saturate(1.35);
+    -webkit-backdrop-filter: blur(16px) saturate(1.35);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), inset 0 0 0 1px oklch(0.72 0.135 222 / 0.06), 0 16px 40px -20px rgb(0 0 0 / 0.65);
+  }
+  .vault-glow {
+    box-shadow: 0 0 0 1px oklch(0.72 0.135 222 / 0.28), 0 8px 32px -10px oklch(0.72 0.135 222 / 0.45);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 }

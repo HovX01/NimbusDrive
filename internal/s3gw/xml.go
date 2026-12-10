@@ -19,6 +19,7 @@ const (
 	codeMalformedXML       = "MalformedXML"
 	codeEntityTooLarge     = "EntityTooLarge"
 	codeAccessDenied       = "AccessDenied"
+	codeSlowDown           = "SlowDown"
 	codeInvalidAccessKey   = "InvalidAccessKeyId"
 	codeSignatureMismatch  = "SignatureDoesNotMatch"
 	codeInternalError      = "InternalError"

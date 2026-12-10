@@ -32,6 +32,8 @@ type Services struct {
 	Data      domain.DataRepository
 	Edits     domain.EditProjectRepository
 	BotGrants domain.BotGrantRepository
+	Passkeys  domain.PasskeyRepository
+	TOTP      domain.TOTPRepository
 	Social    domain.SocialConnectionRepository
 	SocialApp domain.SocialOAuthConfigRepository
 	Blobs     domain.BlobStore
@@ -51,6 +53,9 @@ type Services struct {
 	BackupSecret  string
 	// TrashRetentionDays is the configured retention window for manual runs.
 	TrashRetentionDays int
+	// IPGuard tracks client IPs, alerts the owner over Telegram about new
+	// IPs, and applies whitelist/blacklist decisions. Nil disables it.
+	IPGuard *IPGuard
 
 	retentionMu sync.Mutex
 	s3Uploads   s3UploadLimiter
@@ -70,13 +75,24 @@ type Services struct {
 
 	proxyOnce sync.Once
 	proxyJobs *proxyHub
+
+	passkeyMu      sync.Mutex
+	passkeyPending map[string]pendingWebAuthn
+	totpPending    map[string]pendingTOTPEnroll
+	totpAttempts   map[string]*totpAttemptState
 }
 
 type tokenClaims struct {
 	TelegramID int64  `json:"tid"`
 	Username   string `json:"usr"`
+	// Purpose distinguishes session tokens (empty) from access-gate unlock
+	// tokens minted by passkey/TOTP login ("unlock"). Unlock tokens satisfy
+	// only the X-Nimbus-Access gate; they are not API sessions.
+	Purpose string `json:"pur,omitempty"`
 	jwt.RegisteredClaims
 }
+
+const tokenPurposeUnlock = "unlock"
 
 func (s *Services) SetupStatus(ctx context.Context) (configured bool, authorized bool, err error) {
 	configured = s.Setup != nil && s.Setup.IsConfigured()
@@ -190,7 +206,50 @@ func (s *Services) ParseToken(token string) (tokenClaims, error) {
 	if !ok || !parsed.Valid {
 		return tokenClaims{}, domain.ErrUnauthorized
 	}
+	// Session endpoints only accept session tokens, never unlock tokens.
+	if claims.Purpose != "" {
+		return tokenClaims{}, domain.ErrUnauthorized
+	}
 	return *claims, nil
+}
+
+// MintUnlockToken issues a short-lived token that satisfies only the
+// X-Nimbus-Access gate (the browser stores it in place of the access key
+// after a passkey or TOTP login). It is not an API session.
+func (s *Services) MintUnlockToken(telegramID int64) (string, error) {
+	ttl := s.JWTTTL
+	if ttl <= 0 {
+		ttl = 72 * time.Hour
+	}
+	claims := tokenClaims{
+		TelegramID: telegramID,
+		Purpose:    tokenPurposeUnlock,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			Subject:   fmt.Sprintf("%d", telegramID),
+		},
+	}
+	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return t.SignedString(s.JWTSecret)
+}
+
+// IsUnlockToken reports whether token is a valid unlock (gate-bypass) token.
+func (s *Services) IsUnlockToken(token string) bool {
+	if token == "" || len(s.JWTSecret) == 0 {
+		return false
+	}
+	parsed, err := jwt.ParseWithClaims(token, &tokenClaims{}, func(t *jwt.Token) (any, error) {
+		if t.Method != jwt.SigningMethodHS256 {
+			return nil, domain.ErrUnauthorized
+		}
+		return s.JWTSecret, nil
+	})
+	if err != nil || !parsed.Valid {
+		return false
+	}
+	claims, ok := parsed.Claims.(*tokenClaims)
+	return ok && claims.Purpose == tokenPurposeUnlock
 }
 
 func (s *Services) List(ctx context.Context, parentID string) ([]domain.Node, error) {

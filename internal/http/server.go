@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,9 +30,16 @@ type Server struct {
 	requireAccessKey bool
 	webDir           string
 	s3Port           string
+	// trustedProxyList is NIMBUS_TRUSTED_PROXIES parsed; empty means the
+	// loopback+private defaults (see app.ResolveClientIP).
+	trustedProxyList []netip.Prefix
 }
 
-func New(svc *app.Services, corsOrigins []string, accessSecret, apiKey string, public bool, webDir, s3Port string) *Server {
+func New(svc *app.Services, corsOrigins []string, accessSecret, apiKey string, public bool, webDir, s3Port string, trustedProxies ...[]string) *Server {
+	var trustedRaw []string
+	if len(trustedProxies) > 0 {
+		trustedRaw = trustedProxies[0]
+	}
 	return &Server{
 		svc:              svc,
 		corsOrigins:      corsOrigins,
@@ -40,13 +48,17 @@ func New(svc *app.Services, corsOrigins []string, accessSecret, apiKey string, p
 		requireAccessKey: !public,
 		webDir:           strings.TrimSpace(webDir),
 		s3Port:           strings.TrimSpace(s3Port),
+		trustedProxyList: app.ParseTrustedProxies(trustedRaw),
 	}
 }
 
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	// Only trusted proxies may supply X-Forwarded-For/X-Real-IP; chi's
+	// RealIP trusted everyone, which would defeat the IP whitelist.
+	r.Use(s.realIPMiddleware)
+	r.Use(s.ipGuardMiddleware)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(2 * time.Hour))
@@ -80,6 +92,11 @@ func (s *Server) Router() http.Handler {
 		r.Get("/share/{token}", s.shareInfo)
 		r.Get("/share/{token}/download", s.shareDownload)
 		r.Get("/setup/status", s.setupStatus)
+		// Passkey/TOTP unlock login — intentionally outside the access-key
+		// gate: a verified ceremony mints the unlock token that replaces it.
+		r.Post("/auth/passkey/options", s.passkeyLoginOptions)
+		r.Post("/auth/passkey/verify", s.passkeyLoginVerify)
+		r.Post("/auth/totp/verify", s.totpLoginVerify)
 		r.Get("/social/oauth/{provider}/callback", s.socialOAuthCallback)
 		r.Post("/backups/telegram/local", s.localTelegramBackup)
 		r.Post("/maintenance/compact/local", s.localCompact)
@@ -156,6 +173,9 @@ func (s *Server) Router() http.Handler {
 				r.Post("/settings/backup/test", s.testBackupSettings)
 				r.Get("/settings/s3", s.getS3Settings)
 				r.Put("/settings/s3", s.saveS3Settings)
+				r.Post("/settings/s3/credentials", s.createS3Credential)
+				r.Post("/settings/s3/credentials/{credentialID}/rotate", s.rotateS3Credential)
+				r.Delete("/settings/s3/credentials/{credentialID}", s.deleteS3Credential)
 				r.Get("/s3/buckets", s.listS3Buckets)
 				r.Post("/s3/buckets", s.createS3Bucket)
 				r.Get("/s3/buckets/{bucket}", s.listS3BucketObjects)
@@ -169,6 +189,20 @@ func (s *Server) Router() http.Handler {
 				r.Get("/auth/me", s.me)
 				r.Get("/auth/avatar", s.avatar)
 				r.Post("/auth/logout", s.logout)
+				r.Get("/auth/security", s.securityStatus)
+				r.Get("/settings/ip-guard", s.getIPGuardSettings)
+				r.Post("/settings/ip-guard", s.createIPGuardEntry)
+				r.Post("/settings/ip-guard/allow-current", s.allowCurrentIPGuard)
+				r.Post("/settings/ip-guard/test-alert", s.testIPGuardAlert)
+				r.Patch("/settings/ip-guard/{id}", s.patchIPGuardEntry)
+				r.Delete("/settings/ip-guard/{id}", s.deleteIPGuardEntry)
+				r.Post("/auth/passkeys/options", s.passkeyRegisterOptions)
+				r.Post("/auth/passkeys/verify", s.passkeyRegisterVerify)
+				r.Patch("/auth/passkeys/{id}", s.renamePasskey)
+				r.Delete("/auth/passkeys/{id}", s.deletePasskey)
+				r.Post("/auth/totp/enroll/options", s.totpEnrollOptions)
+				r.Post("/auth/totp/enroll/verify", s.totpEnrollVerify)
+				r.Post("/auth/totp/disable", s.totpDisable)
 				r.Get("/settings/storage", s.storageSettings)
 			})
 		})
@@ -219,6 +253,8 @@ func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
 		"authorized":          authorized,
 		"access_key_required": s.requireAccessKey,
 		"api_key_configured":  s.apiKey != "",
+		"passkey_available":   s.svc.HasPasskeys(r.Context()),
+		"totp_available":      s.svc.HasTOTP(r.Context()),
 	})
 }
 
@@ -886,7 +922,7 @@ func (s *Server) accessRequired(next http.Handler) http.Handler {
 		if got == "" {
 			got = strings.TrimSpace(r.URL.Query().Get("access"))
 		}
-		if !secureEqual(s.accessSecret, got) {
+		if !secureEqual(s.accessSecret, got) && !s.svc.IsUnlockToken(got) {
 			writeErr(w, fmt.Errorf("%w: missing or invalid access key (X-Nimbus-Access)", domain.ErrUnauthorized))
 			return
 		}
@@ -943,6 +979,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		status, code = http.StatusServiceUnavailable, "search_preparing"
 	case errors.Is(err, domain.ErrUnauthorized), errors.Is(err, domain.ErrNotAuthenticated):
 		status, code = http.StatusUnauthorized, "unauthorized"
+	case errors.Is(err, domain.ErrForbidden):
+		status, code = http.StatusForbidden, "forbidden"
 	case errors.Is(err, domain.ErrNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, domain.ErrConflict):

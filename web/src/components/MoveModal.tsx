@@ -59,7 +59,7 @@ export function MoveModal({ token, busy, count, excludeIds, onClose, onConfirm }
           <DialogTitle>
             Move {count} item{count === 1 ? "" : "s"}
           </DialogTitle>
-          <DialogDescription>Choose a cozy new home for your files.</DialogDescription>
+          <DialogDescription>Choose a new shelf in the vault.</DialogDescription>
         </DialogHeader>
 
         <nav aria-label="Folder path" className="flex flex-wrap items-center gap-1 text-sm">

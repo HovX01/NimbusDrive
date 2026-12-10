@@ -26,14 +26,34 @@ var (
 	errStaleDate     = errors.New("request timestamp missing, invalid, or expired")
 )
 
-// verifySigV4 authenticates an AWS Signature Version 4 request against the
-// configured static keypair. The payload hash declared by the client
+// verifySigV4 authenticates an AWS Signature Version 4 request against a
+// single static keypair.
+func verifySigV4(r *http.Request, accessKey, secretKey string) error {
+	_, err := verifySigV4Lookup(r, func(reqAccessKey string) (Credential, bool) {
+		if subtle.ConstantTimeCompare([]byte(reqAccessKey), []byte(accessKey)) == 1 {
+			return Credential{ID: PrimaryCredentialID, Primary: true, AccessKey: accessKey, SecretKey: secretKey}, true
+		}
+		return Credential{}, false
+	})
+	return err
+}
+
+// verifySigV4Credentials authenticates a request against any credential in
+// cfg and returns the credential that signed it. Each credential owns an
+// isolated bucket namespace (see config.go).
+func verifySigV4Credentials(r *http.Request, cfg Config) (Credential, error) {
+	return verifySigV4Lookup(r, cfg.CredentialByAccessKey)
+}
+
+// verifySigV4Lookup is verifySigV4 with the access-key lookup factored out:
+// the client-supplied access key id selects the secret key used to check
+// the signature. The payload hash declared by the client
 // (x-amz-content-sha256, or UNSIGNED-PAYLOAD / STREAMING markers) is trusted:
 // the signature commits to it, so a forged hash cannot be signed without the key.
-func verifySigV4(r *http.Request, accessKey, secretKey string) error {
+func verifySigV4Lookup(r *http.Request, lookup func(accessKey string) (Credential, bool)) (Credential, error) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return errMalformedAuth
+		return Credential{}, errMalformedAuth
 	}
 	header := r.Header.Get("Authorization")
 	presigned := header == "" && q.Get("X-Amz-Algorithm") == "AWS4-HMAC-SHA256"
@@ -42,7 +62,7 @@ func verifySigV4(r *http.Request, accessKey, secretKey string) error {
 	if presigned {
 		for _, name := range []string{"X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-SignedHeaders", "X-Amz-Signature", "X-Amz-Date", "X-Amz-Expires"} {
 			if len(q[name]) != 1 {
-				return errMalformedAuth
+				return Credential{}, errMalformedAuth
 			}
 		}
 		credential, signedHeaders, signature = q.Get("X-Amz-Credential"), q.Get("X-Amz-SignedHeaders"), q.Get("X-Amz-Signature")
@@ -50,7 +70,7 @@ func verifySigV4(r *http.Request, accessKey, secretKey string) error {
 		q.Del("X-Amz-Signature")
 	} else {
 		if !strings.HasPrefix(header, "AWS4-HMAC-SHA256 ") {
-			return errNoAuth
+			return Credential{}, errNoAuth
 		}
 		for _, part := range strings.Split(strings.TrimPrefix(header, "AWS4-HMAC-SHA256 "), ",") {
 			p := strings.TrimSpace(part)
@@ -65,16 +85,18 @@ func verifySigV4(r *http.Request, accessKey, secretKey string) error {
 		}
 	}
 	if credential == "" || signedHeaders == "" || signature == "" {
-		return errMalformedAuth
+		return Credential{}, errMalformedAuth
 	}
 	cred := strings.Split(credential, "/")
 	if len(cred) != 5 || cred[2] == "" || cred[4] != "aws4_request" || cred[3] != "s3" {
-		return errMalformedAuth
+		return Credential{}, errMalformedAuth
 	}
 	reqAccessKey, dateStamp, region := cred[0], cred[1], cred[2]
-	if subtle.ConstantTimeCompare([]byte(reqAccessKey), []byte(accessKey)) != 1 {
-		return errInvalidKey
+	matched, ok := lookup(reqAccessKey)
+	if !ok {
+		return Credential{}, errInvalidKey
 	}
+	secretKey := matched.SecretKey
 	// The credential scope in the string-to-sign excludes the access key prefix.
 	scope := strings.Join(cred[1:], "/")
 
@@ -85,38 +107,38 @@ func verifySigV4(r *http.Request, accessKey, secretKey string) error {
 	}
 	signedAt, err := time.Parse("20060102T150405Z", amzDate)
 	if err != nil || dateStamp != signedAt.Format("20060102") {
-		return errStaleDate
+		return Credential{}, errStaleDate
 	}
 	lifetime := 15 * time.Minute
 	if presigned {
 		seconds, err := strconv.ParseInt(q.Get("X-Amz-Expires"), 10, 64)
 		if err != nil || seconds < 1 || seconds > 604800 {
-			return errStaleDate
+			return Credential{}, errStaleDate
 		}
 		lifetime = time.Duration(seconds) * time.Second
 	}
 	now := time.Now()
 	if signedAt.After(now.Add(15*time.Minute)) || now.After(signedAt.Add(lifetime)) {
-		return errStaleDate
+		return Credential{}, errStaleDate
 	}
 	names := strings.Split(signedHeaders, ";")
 	hasHost := false
 	for i, name := range names {
 		if name == "" || name != strings.ToLower(name) || (i > 0 && names[i-1] >= name) {
-			return errMalformedAuth
+			return Credential{}, errMalformedAuth
 		}
 		if name == "host" {
 			hasHost = true
 		} else if name != "accept-encoding" && len(r.Header.Values(name)) == 0 && !(name == "content-length" && r.ContentLength > 0) {
-			return errMalformedAuth
+			return Credential{}, errMalformedAuth
 		}
 	}
 	if !hasHost {
-		return errMalformedAuth
+		return Credential{}, errMalformedAuth
 	}
 	decodedSignature, err := hex.DecodeString(signature)
 	if err != nil || len(decodedSignature) != sha256.Size {
-		return errMalformedAuth
+		return Credential{}, errMalformedAuth
 	}
 	hash := r.Header.Get("X-Amz-Content-Sha256")
 	if hash == "" {
@@ -124,7 +146,7 @@ func verifySigV4(r *http.Request, accessKey, secretKey string) error {
 		if !presigned {
 			hash, err = hashRequestBody(r)
 			if err != nil {
-				return err
+				return Credential{}, err
 			}
 		}
 	}
@@ -168,12 +190,12 @@ func verifySigV4(r *http.Request, accessKey, secretKey string) error {
 					if i > 0 {
 						r.Header.Set("Accept-Encoding", "identity")
 					}
-					return nil
+					return matched, nil
 				}
 			}
 		}
 	}
-	return errBadSignature
+	return Credential{}, errBadSignature
 }
 
 func canonicalURI(r *http.Request) string {

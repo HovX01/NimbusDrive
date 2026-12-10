@@ -1,0 +1,236 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/vrc/nimbus/internal/domain"
+)
+
+func (s *Store) migrateIPGuard() error {
+	_, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS ip_guard_entries (
+  id TEXT PRIMARY KEY,
+  address TEXT NOT NULL UNIQUE,
+  decision TEXT NOT NULL CHECK(decision IN ('allow','block','pending')),
+  label TEXT NOT NULL DEFAULT '',
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  request_count INTEGER NOT NULL DEFAULT 0,
+  last_path TEXT NOT NULL DEFAULT '',
+  last_user_agent TEXT NOT NULL DEFAULT '',
+  notified_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ip_guard_decision ON ip_guard_entries(decision);
+CREATE INDEX IF NOT EXISTS idx_ip_guard_last_seen ON ip_guard_entries(last_seen_at DESC);
+`)
+	return err
+}
+
+const ipGuardCols = `id, address, decision, label, first_seen_at, last_seen_at, request_count, last_path, last_user_agent, notified_at, created_at, updated_at`
+
+func scanIPGuard(row scanner) (domain.IPGuardEntry, error) {
+	var e domain.IPGuardEntry
+	var decision, firstSeen, lastSeen, notified, created, updated sql.NullString
+	if err := row.Scan(&e.ID, &e.Address, &decision, &e.Label, &firstSeen, &lastSeen, &e.RequestCount, &e.LastPath, &e.LastUserAgent, &notified, &created, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.IPGuardEntry{}, domain.ErrNotFound
+		}
+		return domain.IPGuardEntry{}, err
+	}
+	e.Decision = domain.IPGuardDecision(decision.String)
+	e.FirstSeenAt, _ = time.Parse(time.RFC3339Nano, firstSeen.String)
+	e.LastSeenAt, _ = time.Parse(time.RFC3339Nano, lastSeen.String)
+	if notified.Valid && notified.String != "" {
+		if t, err := time.Parse(time.RFC3339Nano, notified.String); err == nil {
+			e.NotifiedAt = &t
+		}
+	}
+	e.CreatedAt, _ = time.Parse(time.RFC3339Nano, created.String)
+	e.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated.String)
+	return e, nil
+}
+
+func truncateGuardField(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > max {
+		return s[:max]
+	}
+	return s
+}
+
+func (s *Store) ListIPGuardEntries(ctx context.Context) ([]domain.IPGuardEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+ipGuardCols+` FROM ip_guard_entries ORDER BY (decision = 'pending') DESC, last_seen_at DESC LIMIT 500`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.IPGuardEntry{}
+	for rows.Next() {
+		e, err := scanIPGuard(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetIPGuardEntry(ctx context.Context, id string) (domain.IPGuardEntry, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+ipGuardCols+` FROM ip_guard_entries WHERE id = ?`, id)
+	return scanIPGuard(row)
+}
+
+func (s *Store) GetIPGuardByAddress(ctx context.Context, address string) (domain.IPGuardEntry, error) {
+	normalized, err := domain.NormalizeIPNetwork(address)
+	if err != nil {
+		return domain.IPGuardEntry{}, err
+	}
+	row := s.db.QueryRowContext(ctx, `SELECT `+ipGuardCols+` FROM ip_guard_entries WHERE address = ?`, normalized)
+	return scanIPGuard(row)
+}
+
+// RecordIPSeen inserts a pending entry on first sight or bumps an existing
+// entry's counters. An existing decision (allow/block) is never overwritten.
+func (s *Store) RecordIPSeen(ctx context.Context, entry domain.IPGuardEntry) (domain.IPGuardEntry, bool, error) {
+	address, err := domain.NormalizeIPNetwork(entry.Address)
+	if err != nil {
+		return domain.IPGuardEntry{}, false, err
+	}
+	now := entry.LastSeenAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := now.UTC().Format(time.RFC3339Nano)
+	existing, getErr := s.GetIPGuardByAddress(ctx, address)
+	if getErr == nil {
+		_, err := s.db.ExecContext(ctx, `
+UPDATE ip_guard_entries
+SET last_seen_at = ?, request_count = request_count + 1, last_path = ?, last_user_agent = ?, updated_at = ?
+WHERE id = ?`,
+			nowStr, truncateGuardField(entry.LastPath, 256), truncateGuardField(entry.LastUserAgent, 256), nowStr, existing.ID)
+		if err != nil {
+			return domain.IPGuardEntry{}, false, err
+		}
+		updated, err := s.GetIPGuardEntry(ctx, existing.ID)
+		return updated, false, err
+	}
+	if !errors.Is(getErr, domain.ErrNotFound) {
+		return domain.IPGuardEntry{}, false, getErr
+	}
+	e := entry
+	e.Address = address
+	if e.ID == "" {
+		e.ID = uuid.NewString()
+	}
+	if e.Decision == "" {
+		e.Decision = domain.IPGuardPending
+	}
+	if e.FirstSeenAt.IsZero() {
+		e.FirstSeenAt = now
+	}
+	if e.RequestCount <= 0 {
+		e.RequestCount = 1
+	}
+	e.CreatedAt = now
+	e.UpdatedAt = now
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO ip_guard_entries (`+ipGuardCols+`)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.Address, string(e.Decision), e.Label,
+		e.FirstSeenAt.UTC().Format(time.RFC3339Nano), nowStr, e.RequestCount,
+		truncateGuardField(e.LastPath, 256), truncateGuardField(e.LastUserAgent, 256),
+		timePtrString(e.NotifiedAt),
+		nowStr, nowStr)
+	if err != nil {
+		// Lost a race with another insert: report the winner as existing.
+		if existing, getErr := s.GetIPGuardByAddress(ctx, address); getErr == nil {
+			return existing, false, nil
+		}
+		return domain.IPGuardEntry{}, false, err
+	}
+	return e, true, nil
+}
+
+// UpsertIPGuardEntry creates a manual allow/block entry or updates the
+// decision/label of the entry with the same address.
+func (s *Store) UpsertIPGuardEntry(ctx context.Context, entry domain.IPGuardEntry) (domain.IPGuardEntry, error) {
+	address, err := domain.NormalizeIPNetwork(entry.Address)
+	if err != nil {
+		return domain.IPGuardEntry{}, err
+	}
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	if existing, getErr := s.GetIPGuardByAddress(ctx, address); getErr == nil {
+		_, err := s.db.ExecContext(ctx, `
+UPDATE ip_guard_entries SET decision = ?, label = ?, updated_at = ? WHERE id = ?`,
+			string(entry.Decision), truncateGuardField(entry.Label, 128), nowStr, existing.ID)
+		if err != nil {
+			return domain.IPGuardEntry{}, err
+		}
+		return s.GetIPGuardEntry(ctx, existing.ID)
+	} else if !errors.Is(getErr, domain.ErrNotFound) {
+		return domain.IPGuardEntry{}, getErr
+	}
+	e := entry
+	e.Address = address
+	if e.ID == "" {
+		e.ID = uuid.NewString()
+	}
+	e.FirstSeenAt = now
+	e.LastSeenAt = now
+	e.RequestCount = 0
+	e.CreatedAt = now
+	e.UpdatedAt = now
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO ip_guard_entries (`+ipGuardCols+`)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.Address, string(e.Decision), truncateGuardField(e.Label, 128),
+		nowStr, nowStr, 0, "", "", nil, nowStr, nowStr)
+	if err != nil {
+		return domain.IPGuardEntry{}, err
+	}
+	return e, nil
+}
+
+func (s *Store) UpdateIPGuardEntry(ctx context.Context, id string, decision domain.IPGuardDecision, label string) (domain.IPGuardEntry, error) {
+	res, err := s.db.ExecContext(ctx, `
+UPDATE ip_guard_entries SET decision = ?, label = ?, updated_at = ? WHERE id = ?`,
+		string(decision), truncateGuardField(label, 128), time.Now().UTC().Format(time.RFC3339Nano), id)
+	if err != nil {
+		return domain.IPGuardEntry{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return domain.IPGuardEntry{}, domain.ErrNotFound
+	}
+	return s.GetIPGuardEntry(ctx, id)
+}
+
+func (s *Store) DeleteIPGuardEntry(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM ip_guard_entries WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) MarkIPGuardNotified(ctx context.Context, id string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `
+UPDATE ip_guard_entries SET notified_at = ?, updated_at = ? WHERE id = ?`,
+		at.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano), id)
+	return err
+}
+
+var _ domain.IPGuardRepository = (*Store)(nil)

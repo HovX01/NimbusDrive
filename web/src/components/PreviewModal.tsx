@@ -400,7 +400,7 @@ export function PreviewModal({
         )}
 
         {(kind === "video" || kind === "image") && (
-          <Alert className="border-sky-200 bg-sky-50 text-sky-900">
+          <Alert className="border-primary/30 bg-primary/10 text-foreground [&_svg]:text-primary">
             <AlertDescription>
               Tip: use ← → keys to browse, Media Studio to convert, Edit to trim & polish.
             </AlertDescription>

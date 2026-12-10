@@ -53,21 +53,25 @@ function StatCard({
   label,
   value,
   hint,
+  tint,
 }: {
   icon: typeof Gauge;
   label: string;
   value: string;
   hint?: string;
+  tint?: string;
 }) {
   return (
-    <Card>
+    <Card className="transition-colors hover:border-primary/40">
       <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-        <CardTitle className="text-sm font-medium text-muted-foreground">{label}</CardTitle>
-        <Icon className="h-4 w-4 text-muted-foreground" />
+        <CardTitle className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground">{label}</CardTitle>
+        <span className={cn("grid h-8 w-8 place-items-center rounded-lg", tint ?? "bg-primary/12 text-primary")}>
+          <Icon className="h-4 w-4" />
+        </span>
       </CardHeader>
       <CardContent>
-        <div className="text-2xl font-semibold tabular-nums">{value}</div>
-        {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+        <div className="font-display text-[28px] font-extrabold leading-none tabular-nums">{value}</div>
+        {hint && <p className="mt-1.5 text-xs text-muted-foreground">{hint}</p>}
       </CardContent>
     </Card>
   );
@@ -165,7 +169,7 @@ export function DashboardPage({ token }: Props) {
         title="Dashboard"
         description="Storage usage and activity at a glance."
         actions={
-          <div className="flex items-center gap-0.5 rounded-lg border p-0.5">
+          <div className="flex items-center gap-0.5 rounded-full border bg-muted/50 p-0.5">
             {RANGES.map((r) => (
               <button
                 key={r.key}
@@ -175,7 +179,7 @@ export function DashboardPage({ token }: Props) {
                 className={cn(
                   "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                   range === r.key
-                    ? "bg-muted text-foreground"
+                    ? "bg-primary font-bold text-primary-foreground"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -188,24 +192,28 @@ export function DashboardPage({ token }: Props) {
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
+          tint="bg-primary/12 text-primary"
           icon={Gauge}
           label="Stored"
           value={formatBytes(s.total_bytes)}
           hint={`${s.total_files.toLocaleString()} files`}
         />
         <StatCard
+          tint="bg-violet-400/12 text-violet-300"
           icon={FileDigit}
           label="Files"
           value={s.total_files.toLocaleString()}
           hint={`${s.total_folders.toLocaleString()} folders`}
         />
         <StatCard
+          tint="bg-teal-400/12 text-teal-300"
           icon={RadioTower}
           label="Telegram channels"
           value={(s.by_channel?.length ?? 0).toLocaleString()}
           hint="channels holding file bytes"
         />
         <StatCard
+          tint="bg-amber-400/12 text-amber-300"
           icon={FolderOpen}
           label="In trash"
           value={formatBytes(s.trash_bytes)}
@@ -239,7 +247,7 @@ export function DashboardPage({ token }: Props) {
                     title={`${d.day}: ${formatBytes(d.bytes)} · ${d.count} files`}
                   >
                     <div
-                      className="w-full rounded-t bg-primary/80 transition-colors group-hover:bg-primary"
+                      className="w-full rounded-t bg-primary/70 shadow-[0_0_12px_-2px_oklch(0.72_0.135_222/0.6)] transition-all group-hover:bg-primary"
                       style={{ height: `${Math.max(2, (d.bytes / dailyMax) * 100)}%` }}
                     />
                   </div>
@@ -280,7 +288,7 @@ export function DashboardPage({ token }: Props) {
                         {formatBytes(k.bytes)}
                       </span>
                     </div>
-                    <Progress value={pct} />
+                    <Progress value={pct} indicatorClassName={KIND_COLORS[k.kind] ?? "bg-chart-4"} />
                   </div>
                 );
               })

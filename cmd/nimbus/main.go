@@ -84,6 +84,8 @@ func main() {
 		Data:               store,
 		Edits:              store,
 		BotGrants:          store,
+		Passkeys:           store,
+		TOTP:               store,
 		Social:             store,
 		SocialApp:          store,
 		Blobs:              blobs,
@@ -102,6 +104,27 @@ func main() {
 	}
 	backupSvc := backup.NewService(cfg.DataDir, store, svc, store)
 	svc.Backup = backupSvc
+	// IP guard: new client IPs are reported to the owner's Telegram.
+	// A configured alert bot wins; otherwise the signed-in MTProto account
+	// gets the alert in Saved Messages (zero extra setup).
+	ipNotify, ipNotifyChannel := ipGuardNotifier(cfg, tg)
+	svc.IPGuard = app.NewIPGuard(store, app.IPGuardMode(cfg.IPGuardMode), cfg.IPAllowlist, cfg.IPBlocklist, ipNotify, ipNotifyChannel, cfg.TrustedProxies)
+	switch svc.IPGuard.Mode {
+	case app.IPGuardOff:
+		log.Println("ip guard disabled (NIMBUS_IP_GUARD_MODE=off)")
+	case app.IPGuardEnforce:
+		log.Printf("ip guard ENFORCE: only whitelisted ips may use the api; new ips are reported via %s", ipNotifyChannel)
+	default:
+		log.Printf("ip guard monitor: new ips are reported via %s and allowed until you block them in Settings > Security", ipNotifyChannel)
+	}
+	if len(cfg.IPAllowlist) > 0 || len(cfg.IPBlocklist) > 0 {
+		log.Printf("ip guard env lists: allow=%v block=%v", cfg.IPAllowlist, cfg.IPBlocklist)
+	}
+	if len(cfg.TrustedProxies) > 0 {
+		log.Printf("trusted proxies (forwarding headers honored only from these): %v", cfg.TrustedProxies)
+	} else {
+		log.Println("trusted proxies: defaults (loopback + private ranges); set NIMBUS_TRUSTED_PROXIES to override")
+	}
 	if cfg.DBBackupEnabled {
 		svc.DBBackup = dbbackup.NewService(cfg.DataDir, store, blobs, cfg.DBBackupPrefix, cfg.DBBackupKeep)
 		log.Printf("telegram database backup enabled (prefix %s, keep %d)", cfg.DBBackupPrefix, cfg.DBBackupKeep)
@@ -136,7 +159,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpserver.New(svc, cfg.CORSOrigins, cfg.AccessSecret, cfg.APIKey, cfg.Public, cfg.WebDir, cfg.S3Port).Router(),
+		Handler:           httpserver.New(svc, cfg.CORSOrigins, cfg.AccessSecret, cfg.APIKey, cfg.Public, cfg.WebDir, cfg.S3Port, cfg.TrustedProxies).Router(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -182,6 +205,27 @@ func main() {
 		_ = s3srv.Shutdown(shutdownCtx)
 	}
 	log.Println("nimbus stopped")
+}
+
+// ipGuardNotifier builds the Telegram alert sender for new IPs. When an
+// alert bot (token + chat id) is configured it is tried first and the
+// MTProto Saved Messages path is the fallback; with no bot configured,
+// Saved Messages via the signed-in account is used directly.
+func ipGuardNotifier(cfg config.Config, tg *telegram.Client) (func(ctx context.Context, text string) error, string) {
+	selfSend := func(ctx context.Context, text string) error {
+		return tg.SendMessageToSelf(ctx, text)
+	}
+	if cfg.IPAlertBotToken != "" && cfg.IPAlertChatID != "" {
+		bot := telegram.NewBotAPI(cfg.IPAlertBotAPIURL, cfg.IPAlertBotToken, cfg.IPAlertChatID)
+		return func(ctx context.Context, text string) error {
+			if err := bot.SendMessage(ctx, cfg.IPAlertChatID, text); err != nil {
+				log.Printf("ip guard: telegram bot alert failed (%v); falling back to saved messages", err)
+				return selfSend(ctx, text)
+			}
+			return nil
+		}, "telegram bot"
+	}
+	return selfSend, "telegram saved messages"
 }
 
 // runAutoDBBackup uploads a database snapshot after startup when no fresh

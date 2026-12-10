@@ -34,15 +34,20 @@ type partBuffer struct {
 }
 
 type multipartUpload struct {
-	Bucket      string
-	Key         string
-	ContentType string
-	Initiated   time.Time
-	Dir         string
-	mu          sync.Mutex
-	parts       map[int]*partBuffer
-	completing  bool
-	closed      bool
+	// CredentialID is the namespaceKey() of the credential that initiated
+	// the upload, so uploads cannot be completed or listed across
+	// credentials that happen to use the same bucket name. Uploads created
+	// before credentials existed have "" and match only the primary.
+	CredentialID string
+	Bucket       string
+	Key          string
+	ContentType  string
+	Initiated    time.Time
+	Dir          string
+	mu           sync.Mutex
+	parts        map[int]*partBuffer
+	completing   bool
+	closed       bool
 }
 
 type multipartTracker struct {
@@ -89,26 +94,39 @@ func (t *multipartTracker) get(uploadID string) (*multipartUpload, error) {
 	return up, nil
 }
 
-func (t *multipartTracker) getForObject(uploadID, bucket, key string) (*multipartUpload, error) {
+// sameNamespace matches upload credential IDs, treating "" (uploads from
+// before credentials) and "primary" as the same namespace.
+func sameNamespace(a, b string) bool {
+	if a == "" {
+		a = PrimaryCredentialID
+	}
+	if b == "" {
+		b = PrimaryCredentialID
+	}
+	return a == b
+}
+
+func (t *multipartTracker) getForObject(uploadID, credentialID, bucket, key string) (*multipartUpload, error) {
 	up, err := t.get(uploadID)
 	if err != nil {
 		return nil, err
 	}
-	if up.Bucket != bucket || up.Key != key {
+	if !sameNamespace(up.CredentialID, credentialID) || up.Bucket != bucket || up.Key != key {
 		return nil, errUnknownUpload
 	}
 	return up, nil
 }
 
-func (t *multipartTracker) create(bucket, key, contentType string) (string, error) {
+func (t *multipartTracker) create(credentialID, bucket, key, contentType string) (string, error) {
 	uploadID := uuid.NewString()
 	up := &multipartUpload{
-		Bucket:      bucket,
-		Key:         key,
-		ContentType: contentType,
-		Initiated:   time.Now().UTC(),
-		Dir:         filepath.Join(t.stagingDir(), uploadID),
-		parts:       map[int]*partBuffer{},
+		CredentialID: credentialID,
+		Bucket:       bucket,
+		Key:          key,
+		ContentType:  contentType,
+		Initiated:    time.Now().UTC(),
+		Dir:          filepath.Join(t.stagingDir(), uploadID),
+		parts:        map[int]*partBuffer{},
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()

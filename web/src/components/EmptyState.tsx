@@ -14,13 +14,13 @@ type Props = {
  */
 export function EmptyState({ icon: Icon, title, description, action, className }: Props) {
   return (
-    <div className={cn("grid place-items-center gap-2 rounded-2xl border border-dashed px-6 py-12 text-center", className)}>
+    <div className={cn("grid place-items-center gap-2 rounded-xl border border-dashed px-6 py-12 text-center", className)}>
       {Icon && (
-        <span className="grid h-11 w-11 place-items-center rounded-full bg-muted text-muted-foreground">
+        <span className="vault-glow grid h-11 w-11 place-items-center rounded-xl bg-primary/15 text-primary">
           <Icon className="h-5 w-5" />
         </span>
       )}
-      <p className="text-sm font-medium">{title}</p>
+      <p className="font-display text-base font-bold">{title}</p>
       {description && <p className="max-w-sm text-sm text-muted-foreground">{description}</p>}
       {action && <div className="mt-2">{action}</div>}
     </div>

@@ -1,48 +1,50 @@
-User-first design: design around user goals and workflows, not technical implementation.
-Clear information hierarchy: users should immediately understand what is important, what they can do, and what happened.
-Consistency: use a design system for colors, typography, spacing, buttons, inputs, cards, icons, and states.
-Visual hierarchy: use size, weight, spacing, contrast, and positioning intentionally.
-Responsive by default: design for mobile, tablet, and desktop rather than simply shrinking the desktop layout.
-Accessibility: follow WCAG principles; keyboard navigation, focus states, semantic HTML, sufficient contrast, labels, ARIA only when necessary.
-Interaction states: every interactive component should consider:
-default
-hover
-focus
-active
-disabled
-loading
-success
-error
-empty
-UX feedback: users should always understand whether an action succeeded, failed, or is still processing.
-Forms: minimize friction, provide clear labels, validation, useful error messages, and preserve user input.
-Navigation: users should always know where they are and how to get somewhere else.
-Progressive disclosure: don't overwhelm users with information they don't need immediately.
-Loading UX: use skeletons/placeholders where appropriate instead of unnecessary spinners.
-Error UX: errors should explain the problem and what the user can do next.
-Empty states: don't leave blank screens; explain what is missing and provide a useful action.
-Design for real content: don't assume every username, title, image, or text has a perfect length.
-Touch-friendly: interactive targets should be comfortable on mobile.
-Performance: minimize unnecessary JavaScript, re-renders, network requests, large assets, and layout shifts.
-Component architecture: create reusable components based on actual repeated patterns, not every <div>.
-State management: keep state as local as possible; don't introduce global state unnecessarily.
-Separation of concerns: UI components should not contain excessive business logic or API logic.
-Design tokens: centralize colors, spacing, typography, radius, shadows, breakpoints, and other visual constants.
-Semantic HTML: prefer native HTML elements before custom implementations.
-Animation: animations should communicate state or hierarchy, not exist merely for decoration.
-Respect reduced motion: support prefers-reduced-motion.
-Typography: choose readable font sizes, line heights, weights, and widths.
-Internationalization: avoid layouts that break with longer translations or different scripts.
-Security: never trust frontend validation; protect sensitive operations on the backend.
-Maintainability: avoid massive components, duplicated styles, arbitrary magic numbers, and deeply nested CSS.
-Design-system rule
+# Nimbus design system — Midnight Vault
 
-Do not invent a new visual style for every screen. Establish a small design system first, then compose screens from consistent primitives and components.
+> Supersedes the previous warm-paper light theme. User-pinned direction (Dec 2026):
+> a personal drive whose bytes sleep in Telegram channels is presented as a
+> **midnight vault you enter**, not a generic light Drive clone.
 
-Frontend architecture rule
+## Scene & mode
+Operate mode. One owner-operator, mostly at night, on desktop and phone.
+Scanability and familiar affordances outrank decoration; the vault identity
+lives in ground, colour commitment, type character, and a few signature
+surfaces (auth door, sidebar frame, mobile dock).
 
-Keep components focused. Separate UI rendering, state management, API communication, business logic, and reusable utilities when complexity justifies it.
+## Colour (all in `web/src/index.css` `:root`, OKLCH, dark only)
+| Token | Value | Role |
+|---|---|---|
+| `--background` | `oklch(0.165 0.028 258)` | Ink-navy field; body adds a fixed cyan moonlight glow top-left, violet depth bottom-right, sparse 1px stars |
+| `--card` / `--popover` | `0.205` / `0.225` (259) | Panels, dialogs, menus |
+| `--primary` | `oklch(0.72 0.135 222)` | Sky-cyan accent: primary actions, active nav/view states, selection, focus rings, chart 1 |
+| `--primary-foreground` | `oklch(0.145 0.035 258)` | Ink text on cyan (contrast 8.3:1) |
+| `--muted-foreground` | `oklch(0.74 0.022 250)` | Secondary text (≥7.8:1 on bg/card) |
+| `--accent` | `oklch(0.31 0.07 232)` | Hover washes, drop targets |
+| `--chart-2/3/4` | violet 292 / amber 78 / teal 185 | Dashboard kind colours — bars must match legend dots (`Progress indicatorClassName`) |
+| `--radius` | `0.75rem` | Cards 12px; pills only for small toggles/chips |
 
-UX quality rule
+## Type
+- **Manrope** (600–800) — display: page titles, stat numerals, card/dialog titles, wordmark. Tight tracking (−0.02em).
+- **Inter** — UI body, buttons, inputs, tables.
+- **IBM Plex Mono** — data labels only: nav group labels, stat labels, counts/meta lines, table headers, code chips. Never body copy.
 
-Before considering a screen complete, evaluate the happy path, loading state, empty state, error state, disabled state, responsive behavior, accessibility, and edge cases.
+## Surfaces & signature moves
+- `.vault-glass` — blur + inner top highlight + soft shadow; reserved for the sidebar frame, auth door card, and nothing else. Flat panels elsewhere carry border **or** shadow, never both.
+- `.vault-glow` — cyan ring + outer glow; selection, empty-state icon tiles.
+- Kind-tinted file glyphs (`FileThumb`): folder amber, image cyan, video violet, audio teal, pdf rose, text sky, archive orange — a moonlight pool behind each glyph over ink.
+- Mobile dock: solid `bg-popover` (never translucent over content) with a fixed fade strip (`from-background`) above it so scrolling content dissolves instead of clipping.
+- Auth: drenched glow behind the door card is the one theatrical moment; error alerts always print problem + recovery.
+
+## Interaction rules
+- Cyan carries primary action, current section/view, and selection only — not decoration.
+- Disabled primary buttons keep `opacity-80` so the label stays legible.
+- Grid checkboxes overlay the thumbnail: hidden at rest on hover-capable pointers, 60% at rest on touch (`[@media(hover:none)]`), full in selection mode.
+- Motion: 150–250ms state transitions, exponential ease-out, `prefers-reduced-motion` honoured. No page-load choreography.
+- Browser chrome is themed: selection, caret, scrollbars, focus rings all draw from the tokens.
+
+## Durable UX principles (unchanged by the reskin)
+User-first hierarchy; one design system composed into screens; every component
+has default/hover/focus/active/disabled/loading/success/error/empty states;
+skeletons over spinners; errors say what happened and what to do next; empty
+states teach with a real action; semantic HTML and keyboard access first;
+responsive behaviour is structural (sidebar collapse, dock, table density);
+frontend never validates trust — the server authorises.

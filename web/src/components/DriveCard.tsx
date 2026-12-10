@@ -15,7 +15,7 @@ import type { Node as DriveNode } from "../api";
 import { isNodeDrag, readNodeDragData, setNodeDragData } from "../lib/drag";
 import { previewKind } from "../lib/files";
 import { cn } from "@/lib/utils";
-import { FileThumb, KindIcon } from "./FileThumb";
+import { FileThumb } from "./FileThumb";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import {
@@ -104,15 +104,15 @@ export function DriveCard({
         if (ids.length) onDragMove?.(ids);
       }}
       className={cn(
-        "group relative flex flex-col overflow-hidden rounded-2xl border bg-card transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md",
-        selected ? "border-sky-600 ring-2 ring-sky-600/25" : "border-border/80",
-        dropOver && "border-sky-600 bg-sky-50 ring-2 ring-sky-600/30",
+        "group relative flex flex-col overflow-hidden rounded-xl border bg-card transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-[0_14px_36px_-14px_oklch(0.72_0.135_222/0.45)]",
+        selected ? "border-primary vault-glow" : "border-border/80",
+        dropOver && "border-primary bg-accent/40 ring-2 ring-primary/40",
       )}
     >
-      <div className="flex min-h-[52px] items-center gap-1.5 bg-muted/40 py-1.5 pl-2 pr-1.5">
+      <div className="flex min-h-[52px] items-center gap-1.5 bg-muted/25 py-1.5 pl-2 pr-1.5">
         <span
           className={cn(
-            "grid h-7 w-7 shrink-0 place-items-center transition-opacity",
+            "absolute left-2 top-[62px] z-20 grid h-7 w-7 place-items-center rounded-md bg-background/85 shadow-sm backdrop-blur transition-opacity [@media(hover:none)]:opacity-60",
             selectionMode || selected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
           )}
           onClick={(e) => e.stopPropagation()}
@@ -129,7 +129,6 @@ export function DriveCard({
           title={node.name}
           className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-muted/60"
         >
-          <KindIcon kind={kind} />
           <span className="grid min-w-0 flex-1">
             <span className="truncate text-[13px] font-semibold tracking-tight">{node.name}</span>
             {subtitle && <span className="truncate text-xs text-muted-foreground">{subtitle}</span>}
@@ -233,7 +232,7 @@ export function DriveCard({
               e.stopPropagation();
               onEditVideo();
             }}
-            className="absolute bottom-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 rounded-lg bg-zinc-900/85 px-2.5 py-1.5 text-xs font-semibold text-white backdrop-blur transition-colors hover:bg-sky-600"
+            className="absolute bottom-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-bold text-primary-foreground shadow-lg transition-colors hover:bg-primary/90"
           >
             <Scissors className="h-3 w-3" /> Edit
           </span>
