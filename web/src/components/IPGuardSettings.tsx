@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Ban, Check, Loader2, MapPin, RefreshCw, Send, Shield, Trash2 } from "lucide-react";
+import { Ban, Check, ChevronLeft, ChevronRight, Loader2, MapPin, RefreshCw, Search, Send, Shield, Trash2 } from "lucide-react";
 import {
   allowCurrentIP,
   createIPGuardEntry,
@@ -59,6 +59,10 @@ function isPrivateAddress(address: string): boolean {
   return lower === "::1" || lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb");
 }
 
+const IP_LIST_PAGE_SIZE = 15;
+type IPListFilter = "all" | "pending" | "allow" | "block";
+type IPListSort = "last" | "first" | "requests" | "address";
+
 function decisionBadge(entry: IPGuardEntry) {
   if (entry.decision === "allow") return <Badge>Allowed</Badge>;
   if (entry.decision === "block") return <Badge className="bg-destructive text-destructive-foreground">Blocked</Badge>;
@@ -80,6 +84,11 @@ export function IPGuardSettings({ token }: { token: string }) {
   const [botTokenText, setBotTokenText] = useState("");
   const [botChatText, setBotChatText] = useState("");
   const [botAPIText, setBotAPIText] = useState("");
+  const [listQuery, setListQuery] = useState("");
+  const [listFilter, setListFilter] = useState<IPListFilter>("all");
+  const [listSort, setListSort] = useState<IPListSort>("last");
+  const [listPage, setListPage] = useState(0);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   async function refresh() {
     const s = await fetchIPGuardSettings(token);
@@ -98,6 +107,21 @@ export function IPGuardSettings({ token }: { token: string }) {
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  // Reset to the first page whenever the view changes.
+  useEffect(() => {
+    setListPage(0);
+  }, [listQuery, listFilter, listSort]);
+
+  // Keep selection within entries that still exist after a refresh.
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set((status?.entries ?? []).map((e) => e.id));
+      const next = new Set([...prev].filter((id) => valid.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [status]);
 
   async function run(id: string, fn: () => Promise<void>, ok?: string) {
     setBusyId(id);
@@ -179,6 +203,72 @@ export function IPGuardSettings({ token }: { token: string }) {
       setManualAddress("");
       setManualLabel("");
     }, decision === "allow" ? "IP/network allowed." : "IP/network blocked.");
+  }
+
+  // --- IP list view: search / filter / sort / paginate / bulk-select ---
+  const allEntries = status?.entries ?? [];
+  const listCounts: Record<IPListFilter, number> = {
+    all: allEntries.length,
+    pending: allEntries.filter((e) => e.decision === "pending").length,
+    allow: allEntries.filter((e) => e.decision === "allow").length,
+    block: allEntries.filter((e) => e.decision === "block").length,
+  };
+  const queryLower = listQuery.trim().toLowerCase();
+  const filteredEntries = allEntries
+    .filter((e) => listFilter === "all" || e.decision === listFilter)
+    .filter(
+      (e) =>
+        !queryLower ||
+        [e.address, e.label, e.city, e.region, e.country_name, e.country_code, e.asn, e.asn_org, e.last_path]
+          .some((v) => v?.toLowerCase().includes(queryLower)),
+    )
+    .sort((a, b) => {
+      switch (listSort) {
+        case "first":
+          return new Date(b.first_seen_at).getTime() - new Date(a.first_seen_at).getTime();
+        case "requests":
+          return b.request_count - a.request_count;
+        case "address":
+          return a.address.localeCompare(b.address);
+        default:
+          return new Date(b.last_seen_at).getTime() - new Date(a.last_seen_at).getTime();
+      }
+    });
+  const totalPages = Math.max(1, Math.ceil(filteredEntries.length / IP_LIST_PAGE_SIZE));
+  const safePage = Math.min(listPage, totalPages - 1);
+  const pagedEntries = filteredEntries.slice(safePage * IP_LIST_PAGE_SIZE, (safePage + 1) * IP_LIST_PAGE_SIZE);
+  const pageAllSelected = pagedEntries.length > 0 && pagedEntries.every((e) => selectedIds.has(e.id));
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectPage() {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (pageAllSelected) pagedEntries.forEach((e) => next.delete(e.id));
+      else pagedEntries.forEach((e) => next.add(e.id));
+      return next;
+    });
+  }
+
+  async function onBulk(action: "allow" | "block" | "delete") {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    const label = action === "delete" ? "Remove" : action === "allow" ? "Allow" : "Block";
+    if (!window.confirm(`${label} ${ids.length} selected IP${ids.length > 1 ? "s" : ""}?`)) return;
+    await run("bulk", async () => {
+      for (const id of ids) {
+        if (action === "delete") await deleteIPGuardEntry(token, id);
+        else await setIPGuardDecision(token, id, action);
+      }
+      setSelectedIds(new Set());
+    }, `${ids.length} IP${ids.length > 1 ? "s" : ""} ${label.toLowerCase()}ed.`);
   }
 
   if (loading) {
@@ -437,10 +527,96 @@ export function IPGuardSettings({ token }: { token: string }) {
         {!status || status.entries.length === 0 ? (
           <p className="text-sm text-muted-foreground">No successful IPs yet. The first successful API call from a new IP will appear here and be sent to your Telegram.</p>
         ) : (
-          <div className="grid gap-2">
-            {status.entries.map((entry) => (
-              <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-3">
-                <span className="grid min-w-0 gap-0.5">
+          <div className="grid gap-3">
+            <div className="grid gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={listQuery}
+                    onChange={(e) => setListQuery(e.target.value)}
+                    placeholder="Search IP, label, city, ASN…"
+                    className="pl-8"
+                    aria-label="Search IPs"
+                  />
+                </div>
+                <select
+                  value={listSort}
+                  onChange={(e) => setListSort(e.target.value as IPListSort)}
+                  className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                  aria-label="Sort IPs"
+                >
+                  <option value="last">Last seen</option>
+                  <option value="first">First seen</option>
+                  <option value="requests">Most requests</option>
+                  <option value="address">IP address</option>
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { v: "all" as const, label: "All" },
+                    { v: "pending" as const, label: "New" },
+                    { v: "allow" as const, label: "Allowed" },
+                    { v: "block" as const, label: "Blocked" },
+                  ]
+                ).map((f) => (
+                  <Button
+                    key={f.v}
+                    size="sm"
+                    variant={listFilter === f.v ? "default" : "outline"}
+                    disabled={busyId != null}
+                    onClick={() => setListFilter(f.v)}
+                  >
+                    {f.label} ({listCounts[f.v]})
+                  </Button>
+                ))}
+                {pagedEntries.length > 0 && (
+                  <label className="ml-1 flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={pageAllSelected}
+                      onChange={toggleSelectPage}
+                      className="h-4 w-4 accent-primary"
+                      aria-label="Select this page"
+                    />
+                    Select page
+                  </label>
+                )}
+              </div>
+              {selectedIds.size > 0 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl bg-muted/50 px-3 py-2">
+                  <span className="text-sm font-medium">{selectedIds.size} selected</span>
+                  <Button size="sm" variant="outline" disabled={busyId != null} onClick={() => void onBulk("allow")}>
+                    <Check className="mr-1 h-4 w-4" /> Allow
+                  </Button>
+                  <Button size="sm" variant="destructive" disabled={busyId != null} onClick={() => void onBulk("block")}>
+                    <Ban className="mr-1 h-4 w-4" /> Block
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busyId != null} onClick={() => void onBulk("delete")}>
+                    <Trash2 className="mr-1 h-4 w-4 text-destructive" /> Delete
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busyId != null} onClick={() => setSelectedIds(new Set())}>
+                    Clear
+                  </Button>
+                </div>
+              )}
+            </div>
+            {filteredEntries.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No IPs match this filter{listQuery.trim() ? ` for “${listQuery.trim()}”` : ""}.</p>
+            ) : (
+              <div className="grid gap-2">
+                {pagedEntries.map((entry) => (
+                  <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-3">
+                    <span className="flex min-w-0 items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(entry.id)}
+                        onChange={() => toggleSelect(entry.id)}
+                        className="mt-1 h-4 w-4 shrink-0 accent-primary"
+                        aria-label={`Select ${entry.address}`}
+                      />
+                      <span className="grid min-w-0 gap-0.5">
                   <span className="flex flex-wrap items-center gap-2">
                     <code className="font-mono text-sm font-semibold">{entry.address}</code>
                     {decisionBadge(entry)}
@@ -461,8 +637,9 @@ export function IPGuardSettings({ token }: { token: string }) {
                       <small className="text-xs text-muted-foreground">Private network</small>
                     )
                   )}
-                </span>
-                <span className="flex items-center gap-1.5">
+                      </span>
+                    </span>
+                    <span className="flex items-center gap-1.5">
                   {entry.decision !== "allow" && (
                     <Button size="sm" variant="outline" disabled={busyId === entry.id} onClick={() => void onDecision(entry, "allow")}>
                       <Check className="mr-1 h-4 w-4" /> Keep / Allow
@@ -473,12 +650,29 @@ export function IPGuardSettings({ token }: { token: string }) {
                       <Ban className="mr-1 h-4 w-4" /> Block
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost" disabled={busyId === entry.id} onClick={() => void onDelete(entry)}>
-                    <Trash2 className="h-4 w-4 text-destructive" />
-                  </Button>
-                </span>
+                      <Button size="sm" variant="ghost" disabled={busyId === entry.id} onClick={() => void onDelete(entry)}>
+                        <Trash2 className="h-4 w-4 text-destructive" />
+                      </Button>
+                    </span>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
+            {filteredEntries.length > IP_LIST_PAGE_SIZE && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  Page {safePage + 1} of {totalPages} · {filteredEntries.length} IPs
+                </span>
+                <div className="flex gap-1.5">
+                  <Button size="sm" variant="outline" disabled={busyId != null || safePage === 0} onClick={() => setListPage(safePage - 1)}>
+                    <ChevronLeft className="mr-1 h-4 w-4" /> Prev
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busyId != null || safePage >= totalPages - 1} onClick={() => setListPage(safePage + 1)}>
+                    Next <ChevronRight className="ml-1 h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
