@@ -67,6 +67,7 @@ type IPGuard struct {
 	alertAttempts  map[string]time.Time
 	async          bool
 	now            func() time.Time
+	wg             sync.WaitGroup
 }
 
 type ipGuardCacheEntry struct {
@@ -577,9 +578,23 @@ func (g *IPGuard) maybeNotify(entry domain.IPGuardEntry) {
 		log.Printf("ip guard: new ip %s reported to telegram (mode %s)", entry.Address, g.CurrentMode())
 	}
 	if g.async {
-		go send()
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			send()
+		}()
 	} else {
 		send()
+	}
+}
+
+// Wait blocks until in-flight async alerts have finished (their notify call
+// and the follow-up MarkIPGuardNotified write). Callers closing the repo —
+// tests included — should Wait first so no goroutine writes to a closed
+// store or a directory being cleaned up.
+func (g *IPGuard) Wait() {
+	if g != nil {
+		g.wg.Wait()
 	}
 }
 

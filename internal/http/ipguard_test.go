@@ -30,7 +30,6 @@ func newIPGuardTestServer(t *testing.T, mode app.IPGuardMode, allow, block []str
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = st.Close() })
 	var mu sync.Mutex
 	alerts := []string{}
 	notify := func(_ context.Context, text string) error {
@@ -40,6 +39,13 @@ func newIPGuardTestServer(t *testing.T, mode app.IPGuardMode, allow, block []str
 		return nil
 	}
 	guard := app.NewIPGuard(st, mode, allow, block, notify, "test", nil)
+	// Drain async alert goroutines (which write MarkNotified) before closing
+	// the store; TempDir cleanup runs after this (LIFO), so no goroutine can
+	// race RemoveAll and recreate WAL files mid-delete.
+	t.Cleanup(func() {
+		guard.Wait()
+		_ = st.Close()
+	})
 	svc := &app.Services{IPGuard: guard}
 	srv := New(svc, nil, "", "", true, "", "")
 	return ipGuardTestServer{server: srv, handler: srv.Router(), guard: guard, svc: svc, alerts: &alerts, mu: &mu}
