@@ -1,14 +1,16 @@
 package app
 
 import (
+	"context"
 	"testing"
+	"time"
 )
 
 func TestValidateImportURL(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		raw   string
-		ok    bool
+		raw    string
+		ok     bool
 		scheme string
 	}{
 		{"https://example.com/photo.jpg", true, "https"},
@@ -31,6 +33,25 @@ func TestValidateImportURL(t *testing.T) {
 		}
 		if tc.ok && u.Scheme != tc.scheme {
 			t.Fatalf("%q: scheme=%s want %s", tc.raw, u.Scheme, tc.scheme)
+		}
+	}
+}
+
+func TestSafeImportDialContextBlocksNonPublic(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, addr := range []string{
+		"127.0.0.1:80",
+		"10.0.0.1:80",
+		"192.168.1.1:443",
+		"169.254.169.254:80",
+		"[::1]:80",
+		"localhost:80", // resolves to loopback
+	} {
+		conn, err := safeImportDialContext(ctx, "tcp", addr)
+		if err == nil {
+			_ = conn.Close()
+			t.Fatalf("dial %s: expected non-public rejection", addr)
 		}
 	}
 }

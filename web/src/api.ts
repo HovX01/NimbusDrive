@@ -29,29 +29,31 @@ export type SearchHit = Node & {
   rank: number;
 };
 
+// Legacy migration only: builds before the HttpOnly gate cookie stored the
+// access credential in localStorage under ACCESS_KEY. On load the app
+// presents it once to /auth/access-check (the server copies it into the
+// HttpOnly `nimbus_gate` cookie) and then removes it. Never write it back.
 export function getAccessKey(): string | null {
   return localStorage.getItem(ACCESS_KEY);
-}
-
-export function setAccessKey(key: string) {
-  localStorage.setItem(ACCESS_KEY, key.trim());
 }
 
 export function clearAccessKey() {
   localStorage.removeItem(ACCESS_KEY);
 }
 
-function accessHeaders(): HeadersInit {
-  const key = getAccessKey();
-  return key ? { "X-Nimbus-Access": key } : {};
+// Session and gate auth are the HttpOnly `nimbus_session` / `nimbus_gate`
+// cookies: the browser sends them automatically on same-origin fetch/XHR
+// (default credentials mode), and page code never holds either raw
+// credential. The `token` parameters throughout this module are retained
+// only so existing call sites keep compiling — the value is a non-secret
+// "session established" marker, never sent anywhere.
+function authHeaders(_token: string | null): HeadersInit {
+  return {};
 }
 
-function authHeaders(token: string | null): HeadersInit {
-  return {
-    ...accessHeaders(),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-}
+// Asks sign-in/resume to deliver the session as the HttpOnly cookie only
+// (no token in the JSON body for scripts to capture).
+const cookieSessionHeaders: HeadersInit = { "X-Nimbus-Session": "cookie" };
 
 async function parse<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
@@ -65,7 +67,6 @@ async function parse<T>(res: Response): Promise<T> {
 export async function setupStatus() {
   return parse<{
     configured: boolean;
-    authorized: boolean;
     access_key_required?: boolean;
     passkey_available?: boolean;
     totp_available?: boolean;
@@ -73,13 +74,16 @@ export async function setupStatus() {
 }
 
 export async function validateAccessKey(key: string) {
-  const res = await fetch(`${API}/api/v1/auth/resume`, {
-    method: "POST",
+  // Probe the gate-only endpoint: it validates the key without minting a
+  // session token or firing a #LOGIN alert (probing via /auth/resume made
+  // every page load/refresh count as a new login). Presenting the access
+  // secret in the header makes the server copy it into the HttpOnly gate
+  // cookie; with no key presented, an existing gate/session cookie is
+  // what gets validated.
+  const res = await fetch(`${API}/api/v1/auth/access-check`, {
     headers: key ? { "X-Nimbus-Access": key.trim() } : {},
   });
   // Only a 401 carrying the access-key message means the key was rejected.
-  // Other failures (no telegram session yet, not configured) mean the key
-  // passed the gate — the access middleware and ErrNotAuthenticated both 401.
   if (res.status === 401) {
     const body = await res.json().catch(() => ({}));
     const msg = body?.error?.message ?? "";
@@ -95,17 +99,17 @@ export async function setupTelegram(apiId: number, apiHash: string) {
   return parse<{ status: string }>(
     await fetch(`${API}/api/v1/setup/telegram`, {
       method: "POST",
-      headers: { ...accessHeaders(), "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_id: apiId, api_hash: apiHash }),
     }),
   );
 }
 
 export async function resumeSession() {
-  return parse<{ token: string; user: User }>(
+  return parse<{ user: User }>(
     await fetch(`${API}/api/v1/auth/resume`, {
       method: "POST",
-      headers: accessHeaders(),
+      headers: { ...cookieSessionHeaders },
     }),
   );
 }
@@ -114,7 +118,7 @@ export async function sendCode(phone: string) {
   return parse<{ phone_code_hash: string }>(
     await fetch(`${API}/api/v1/auth/send-code`, {
       method: "POST",
-      headers: { ...accessHeaders(), "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ phone }),
     }),
   );
@@ -126,10 +130,10 @@ export async function signIn(body: {
   phone_code_hash: string;
   password?: string;
 }) {
-  return parse<{ token: string; user: User }>(
+  return parse<{ user: User }>(
     await fetch(`${API}/api/v1/auth/sign-in`, {
       method: "POST",
-      headers: { ...accessHeaders(), "Content-Type": "application/json" },
+      headers: { ...cookieSessionHeaders, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
   );
@@ -212,7 +216,7 @@ function unwrapOptions(options: unknown): Record<string, any> {
   return (obj.publicKey ?? obj) as Record<string, any>;
 }
 
-export async function loginWithPasskey(): Promise<string> {
+export async function loginWithPasskey(): Promise<void> {
   if (!passkeySupported()) throw new Error("Passkeys are not supported in this browser.");
   const begin = await parse<{ challenge_id: string; options: unknown }>(
     await fetch(`${API}/api/v1/auth/passkey/options`, { method: "POST" }),
@@ -231,25 +235,25 @@ export async function loginWithPasskey(): Promise<string> {
     },
   } as unknown as CredentialRequestOptions)) as PublicKeyCredential | null;
   if (!assertion) throw new Error("Passkey sign-in was cancelled.");
-  const done = await parse<{ unlock_token: string }>(
+  // Cookie opt-in: the unlock token is set as the HttpOnly gate cookie,
+  // never returned to (or stored by) page scripts.
+  await parse<{ status: string }>(
     await fetch(`${API}/api/v1/auth/passkey/verify`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...cookieSessionHeaders, "Content-Type": "application/json" },
       body: JSON.stringify({ challenge_id: begin.challenge_id, credential: credentialJSON(assertion) }),
     }),
   );
-  return done.unlock_token;
 }
 
-export async function unlockWithTOTP(code: string): Promise<string> {
-  const done = await parse<{ unlock_token: string }>(
+export async function unlockWithTOTP(code: string): Promise<void> {
+  await parse<{ status: string }>(
     await fetch(`${API}/api/v1/auth/totp/verify`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...cookieSessionHeaders, "Content-Type": "application/json" },
       body: JSON.stringify({ code: code.trim() }),
     }),
   );
-  return done.unlock_token;
 }
 
 export async function fetchSecurityStatus(token: string): Promise<SecurityStatus> {
@@ -381,7 +385,7 @@ export async function mkdir(token: string, parentId: string, name: string) {
 }
 
 export async function uploadFile(
-  token: string,
+  _token: string,
   parentId: string,
   file: File,
   onProgress?: (pct: number) => void,
@@ -394,9 +398,8 @@ export async function uploadFile(
   return new Promise<Node>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API}/api/v1/files/upload`);
-    const access = getAccessKey();
-    if (access) xhr.setRequestHeader("X-Nimbus-Access", access);
-    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    // Session + gate ride the HttpOnly cookies (sent same-origin).
+    xhr.withCredentials = true;
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && onProgress) {
         onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
@@ -926,10 +929,9 @@ export async function startSocialOAuth(token: string, provider: SocialProvider) 
   );
 }
 
-export function socialOAuthStartUrl(token: string, provider: SocialProvider) {
-  const q = new URLSearchParams({ token, redirect: "1" });
-  const access = getAccessKey();
-  if (access) q.set("access", access);
+export function socialOAuthStartUrl(_token: string, provider: SocialProvider) {
+  // Session cookie travels with the same-site navigation; no token in URL.
+  const q = new URLSearchParams({ redirect: "1" });
   return `${API}/api/v1/social/oauth/${provider}/start?${q}`;
 }
 
@@ -1105,13 +1107,10 @@ export async function saveEditTimeline(token: string, projectId: string, timelin
   );
 }
 
-export function saveEditTimelineBeacon(token: string, projectId: string, timeline: TimelineData) {
-  const params = new URLSearchParams({ token });
-  const access = getAccessKey();
-  if (access) params.set("access", access);
+export function saveEditTimelineBeacon(_token: string, projectId: string, timeline: TimelineData) {
   const body = JSON.stringify({ timeline_json: JSON.stringify(timeline) });
   const blob = new Blob([body], { type: "application/json" });
-  return navigator.sendBeacon?.(`${API}/api/v1/edit/projects/${encodeURIComponent(projectId)}?${params}`, blob) ?? false;
+  return navigator.sendBeacon?.(`${API}/api/v1/edit/projects/${encodeURIComponent(projectId)}`, blob) ?? false;
 }
 
 export async function deleteEditProject(token: string, projectId: string) {
@@ -1165,11 +1164,8 @@ export async function getProxyStatus(token: string, id: string) {
   );
 }
 
-export function proxyStreamUrl(token: string, id: string) {
-  const q = new URLSearchParams({ token });
-  const access = getAccessKey();
-  if (access) q.set("access", access);
-  return `${API}/api/v1/files/${encodeURIComponent(id)}/proxy?${q}`;
+export function proxyStreamUrl(_token: string, id: string) {
+  return `${API}/api/v1/files/${encodeURIComponent(id)}/proxy`;
 }
 
 export async function importCaptions(token: string, projectId: string, file: File) {
@@ -1184,11 +1180,8 @@ export async function importCaptions(token: string, projectId: string, file: Fil
   );
 }
 
-export function captionExportUrl(token: string, projectId: string) {
-  const q = new URLSearchParams({ token });
-  const access = getAccessKey();
-  if (access) q.set("access", access);
-  return `${API}/api/v1/edit/projects/${encodeURIComponent(projectId)}/captions/export?${q}`;
+export function captionExportUrl(_token: string, projectId: string) {
+  return `${API}/api/v1/edit/projects/${encodeURIComponent(projectId)}/captions/export`;
 }
 
 export async function importFileURL(token: string, parentId: string, url: string) {
@@ -1245,13 +1238,11 @@ export function downloadUrl(id: string) {
   return `${API}/api/v1/files/${id}/download`;
 }
 
-/** Authenticated media URL for <video>/<audio> (supports Range streaming). */
-export function mediaStreamUrl(token: string, id: string) {
-  const base = downloadUrl(id);
-  const q = new URLSearchParams({ token });
-  const access = getAccessKey();
-  if (access) q.set("access", access);
-  return `${base}?${q}`;
+/** Authenticated media URL for <video>/<audio> (supports Range streaming).
+ * Auth rides the HttpOnly session/gate cookies sent with the same-site
+ * request — no credential in the URL. */
+export function mediaStreamUrl(_token: string, id: string) {
+  return downloadUrl(id);
 }
 
 export function thumbUrl(id: string) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/netip"
 	"os"
@@ -52,6 +53,22 @@ func New(svc *app.Services, corsOrigins []string, accessSecret, apiKey string, p
 	}
 }
 
+// securityHeadersMiddleware applies baseline response headers to every
+// response. Handlers serving user-controlled files override the CSP with
+// `sandbox` (setUserContentHeaders). A full SPA CSP (default-src etc.)
+// needs per-asset nonces for the inline theme script and is deliberately
+// out of scope here; frame-ancestors covers clickjacking.
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -65,11 +82,17 @@ func (s *Server) Router() http.Handler {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   s.corsOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Range", "X-Nimbus-Access", "X-Nimbus-Key"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "Range", "X-Nimbus-Access", "X-Nimbus-Key", "X-Nimbus-Session"},
 		ExposedHeaders:   []string{"Accept-Ranges", "Content-Range", "Content-Length"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
+	r.Use(securityHeadersMiddleware)
+
+	// Per-IP throttles for unauthenticated login-adjacent endpoints.
+	loginLimiter := newIPRateLimiter(10, time.Minute)
+	probeLimiter := newIPRateLimiter(30, time.Minute)
+	statusLimiter := newIPRateLimiter(120, time.Minute)
 
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "nimbus"})
@@ -91,12 +114,12 @@ func (s *Server) Router() http.Handler {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/share/{token}", s.shareInfo)
 		r.Get("/share/{token}/download", s.shareDownload)
-		r.Get("/setup/status", s.setupStatus)
+		r.With(statusLimiter.middleware).Get("/setup/status", s.setupStatus)
 		// Passkey/TOTP unlock login — intentionally outside the access-key
 		// gate: a verified ceremony mints the unlock token that replaces it.
-		r.Post("/auth/passkey/options", s.passkeyLoginOptions)
-		r.Post("/auth/passkey/verify", s.passkeyLoginVerify)
-		r.Post("/auth/totp/verify", s.totpLoginVerify)
+		r.With(loginLimiter.middleware).Post("/auth/passkey/options", s.passkeyLoginOptions)
+		r.With(loginLimiter.middleware).Post("/auth/passkey/verify", s.passkeyLoginVerify)
+		r.With(loginLimiter.middleware).Post("/auth/totp/verify", s.totpLoginVerify)
 		r.Get("/social/oauth/{provider}/callback", s.socialOAuthCallback)
 		r.Post("/backups/telegram/local", s.localTelegramBackup)
 		r.Post("/maintenance/compact/local", s.localCompact)
@@ -104,9 +127,14 @@ func (s *Server) Router() http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.accessRequired)
 			r.Post("/setup/telegram", s.setupTelegram)
-			r.Post("/auth/send-code", s.sendCode)
-			r.Post("/auth/sign-in", s.signIn)
+			r.With(loginLimiter.middleware).Post("/auth/send-code", s.sendCode)
+			r.With(loginLimiter.middleware).Post("/auth/sign-in", s.signIn)
 			r.Post("/auth/resume", s.resume)
+			// Gate-only probe for the web UI: validates X-Nimbus-Access
+			// without minting a token or firing a #LOGIN alert (the old
+			// flow probed with /auth/resume, so every page load/refresh
+			// looked like a fresh login).
+			r.With(probeLimiter.middleware).Get("/auth/access-check", s.accessCheck)
 
 			r.Group(func(r chi.Router) {
 				r.Use(s.apiKeyOrSessionRequired)
@@ -244,16 +272,19 @@ func spaHandler(webDir string) http.HandlerFunc {
 }
 
 func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
-	configured, authorized, err := s.svc.SetupStatus(r.Context())
+	// Deliberately minimal for unauthenticated callers: whether a Telegram
+	// session is authorized (and whether an API key exists) is not
+	// disclosed pre-login. The UI discovers authorization by trying
+	// /auth/me and then /auth/resume. passkey/totp availability stays —
+	// the unlock screen needs it to offer those methods.
+	configured, _, err := s.svc.SetupStatus(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"configured":          configured,
-		"authorized":          authorized,
 		"access_key_required": s.requireAccessKey,
-		"api_key_configured":  s.apiKey != "",
 		"passkey_available":   s.svc.HasPasskeys(r.Context()),
 		"totp_available":      s.svc.HasTOTP(r.Context()),
 	})
@@ -291,6 +322,22 @@ func (s *Server) sendCode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"phone_code_hash": hash})
 }
 
+// writeAuthSuccess delivers a freshly minted session token. Callers that
+// opt in with X-Nimbus-Session: cookie (the web UI) get it only as the
+// HttpOnly session cookie — no token in the body for scripts to capture,
+// and no cookie planted by non-opted-in calls (e.g. a cross-site form POST
+// to /auth/resume in public mode cannot fixate a session cookie). Clients
+// that omit the header keep the historical {token, user} body delivery.
+func (s *Server) writeAuthSuccess(w http.ResponseWriter, r *http.Request, profile domain.UserProfile, token string) {
+	body := map[string]any{"user": profile}
+	if wantsCookieSession(r) {
+		s.setSessionCookie(w, r, token)
+	} else {
+		body["token"] = token
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Phone         string `json:"phone"`
@@ -308,7 +355,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.alertLoginSuccess(r, app.LoginMethodTelegramSignIn)
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": profile})
+	s.writeAuthSuccess(w, r, profile, token)
 }
 
 func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +365,23 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.alertLoginSuccess(r, app.LoginMethodSessionResume)
-	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": profile})
+	s.writeAuthSuccess(w, r, profile, token)
+}
+
+// accessCheck is reachable only inside the access-key gate, so a 200 proves
+// the presented credential is valid. It mints no session token and alerts
+// nothing — safe to call on every page load. When the access secret itself
+// was presented in the header (the access screen's "enter key" submit, or
+// the one-time localStorage→cookie migration), it is copied into the
+// HttpOnly gate cookie so later browser requests need no JS-held secret.
+func (s *Server) accessCheck(w http.ResponseWriter, r *http.Request) {
+	if presented := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); secureEqual(s.accessSecret, presented) {
+		s.setGateCookie(w, r, presented, 365*24*time.Hour)
+	} else if s.svc.IsUnlockToken(presented) {
+		// One-time migration of a legacy localStorage unlock token.
+		s.setGateCookie(w, r, presented, s.svc.UnlockTTL())
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
@@ -343,6 +406,15 @@ func (s *Server) avatar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	// Drop the browser-session cookie even if the Telegram logout below
+	// fails, so signing out never leaves a live cookie behind, and revoke
+	// the presented session token so a copied Bearer token dies here too
+	// (the gate cookie is kept: like the old localStorage access key, it
+	// only remembers *gate* access for the next sign-in).
+	clearSessionCookie(w, r)
+	if tok, _ := bearerTokenFrom(r); tok != "" {
+		s.svc.RevokeToken(tok)
+	}
 	if err := s.svc.Logout(r.Context()); err != nil {
 		writeErr(w, err)
 		return
@@ -592,6 +664,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "inline; filename=\""+name+"\"")
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
+	setUserContentHeaders(w)
 
 	start, end, ok, err := parseByteRange(r.Header.Get("Range"), meta.Size)
 	if err != nil {
@@ -678,6 +751,18 @@ func parseByteRange(header string, size int64) (start, end int64, ok bool, err e
 		return 0, 0, false, domain.ErrValidation
 	}
 	return start, end, true, nil
+}
+
+// setUserContentHeaders neutralizes script execution from user-controlled
+// files served inline from the app origin (an imported/uploaded HTML or SVG
+// opened directly must not run as the app, where it could call the API with
+// the victim's session cookie or read the localStorage access key).
+// `sandbox` without allow-scripts blocks script execution on top-level
+// navigation and does not affect <video>/<audio>/<img> embedding; nosniff
+// stops browsers re-interpreting the stored Content-Type.
+func setUserContentHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 }
 
 func downloadContentType(mimeType, name string) string {
@@ -897,6 +982,7 @@ func (s *Server) shareDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Length", strconv.FormatInt(node.Size, 10))
+	setUserContentHeaders(w)
 	if _, err := s.svc.Download(r.Context(), node.ID, w); err != nil {
 		return
 	}
@@ -905,7 +991,7 @@ func (s *Server) shareDownload(w http.ResponseWriter, r *http.Request) {
 
 func publicBase(r *http.Request) string {
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil || (forwardedHeadersTrusted(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
 	host := r.Host
@@ -921,16 +1007,32 @@ func (s *Server) accessRequired(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		got := strings.TrimSpace(r.Header.Get("X-Nimbus-Access"))
-		if got == "" {
-			got = strings.TrimSpace(r.URL.Query().Get("access"))
-		}
-		if !secureEqual(s.accessSecret, got) && !s.svc.IsUnlockToken(got) {
-			writeErr(w, fmt.Errorf("%w: missing or invalid access key (X-Nimbus-Access)", domain.ErrUnauthorized))
+		if s.gateSatisfied(r) {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		writeErr(w, fmt.Errorf("%w: missing or invalid access key (X-Nimbus-Access)", domain.ErrUnauthorized))
 	})
+}
+
+// gateSatisfied reports whether the request passes the deployment gate via
+// header (access secret / unlock token), the HttpOnly gate cookie, or a
+// valid session token (header or session cookie — a session is strictly
+// stronger than the gate secret, and this lets cookie-authenticated media
+// requests pass without any credential in the URL).
+func (s *Server) gateSatisfied(r *http.Request) bool {
+	if got := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); got != "" && (secureEqual(s.accessSecret, got) || s.svc.IsUnlockToken(got)) {
+		return true
+	}
+	if got := gateCookieValue(r); got != "" && (secureEqual(s.accessSecret, got) || s.svc.IsUnlockToken(got)) {
+		return true
+	}
+	if tok, _ := bearerTokenFrom(r); tok != "" {
+		if _, err := s.svc.ParseToken(tok); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) writeFileResponse(w http.ResponseWriter, r *http.Request, status int, node domain.Node, withURL bool) {
@@ -991,7 +1093,14 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, domain.ErrTwoFARequired):
 		status, code = http.StatusUnauthorized, "two_fa_required"
 	}
+	message := err.Error()
+	if status == http.StatusInternalServerError {
+		// Don't leak internal paths/provider details to clients; the
+		// server log keeps the real error for the operator.
+		log.Printf("internal error: %v", err)
+		message = "internal error"
+	}
 	writeJSON(w, status, map[string]any{
-		"error": map[string]string{"code": code, "message": err.Error()},
+		"error": map[string]string{"code": code, "message": message},
 	})
 }

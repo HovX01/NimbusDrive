@@ -17,15 +17,19 @@ import (
 // allowed origin — the RP ID always comes from the Host the server was
 // reached on, and browsers enforce that the RP ID suffix-matches the origin.
 func webAuthnContext(r *http.Request) app.WebAuthnRP {
-	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-	if host == "" {
-		host = r.Host
+	// Forwarded host/proto are only believed from a trusted proxy —
+	// otherwise any client could steer the WebAuthn RP ID / origins.
+	host := r.Host
+	if forwardedHeadersTrusted(r) {
+		if fh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fh != "" {
+			host = fh
+		}
 	}
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil || (forwardedHeadersTrusted(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
 	origins := []string{scheme + "://" + r.Host}
@@ -105,7 +109,7 @@ func (s *Server) passkeyLoginVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.alertLoginSuccess(r, app.LoginMethodPasskey)
-	writeJSON(w, http.StatusOK, map[string]string{"unlock_token": token})
+	s.writeUnlockSuccess(w, r, token)
 }
 
 func (s *Server) totpLoginVerify(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +127,36 @@ func (s *Server) totpLoginVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.alertLoginSuccess(r, app.LoginMethodTOTP)
+	s.writeUnlockSuccess(w, r, token)
+}
+
+// writeUnlockSuccess delivers a gate unlock token like writeAuthSuccess:
+// HttpOnly gate cookie only on X-Nimbus-Session opt-in (web UI), unlock_token
+// in the body otherwise (programmatic clients).
+func (s *Server) writeUnlockSuccess(w http.ResponseWriter, r *http.Request, token string) {
+	if wantsCookieSession(r) {
+		s.setGateCookie(w, r, token, s.svc.UnlockTTL())
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"unlock_token": token})
+}
+
+// rotateSessionCookie re-issues the browser session after a security-factor
+// change (passkey/TOTP enrollment): the pre-change cookie token is revoked
+// and a fresh one set, so a token captured before enrollment dies here.
+// Bearer/API clients keep their token (no cookie to rotate).
+func (s *Server) rotateSessionCookie(w http.ResponseWriter, r *http.Request, profile domain.UserProfile) {
+	old, viaCookie := bearerTokenFrom(r)
+	if !viaCookie || old == "" {
+		return
+	}
+	fresh, err := s.svc.IssueSessionToken(profile)
+	if err != nil {
+		return
+	}
+	s.svc.RevokeToken(old)
+	s.setSessionCookie(w, r, fresh)
 }
 
 // --- authenticated management (session required) ---
@@ -181,6 +214,7 @@ func (s *Server) passkeyRegisterVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.rotateSessionCookie(w, r, profile)
 	writeJSON(w, http.StatusCreated, cred)
 }
 
@@ -253,6 +287,7 @@ func (s *Server) totpEnrollVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.rotateSessionCookie(w, r, profile)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "enabled"})
 }
 

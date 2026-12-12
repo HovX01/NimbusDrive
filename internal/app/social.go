@@ -172,7 +172,17 @@ func (s *Services) StartSocialOAuth(provider domain.SocialProvider, publicBase s
 	if s.socialStates == nil {
 		s.socialStates = map[string]socialOAuthState{}
 	}
-	s.socialStates[state] = socialOAuthState{Provider: provider, Expires: time.Now().Add(10 * time.Minute)}
+	now := time.Now()
+	for k, st := range s.socialStates {
+		if now.After(st.Expires) {
+			delete(s.socialStates, k)
+		}
+	}
+	if len(s.socialStates) >= maxPendingChallenges {
+		s.socialMu.Unlock()
+		return "", fmt.Errorf("%w: too many pending sign-ins — try again shortly", domain.ErrValidation)
+	}
+	s.socialStates[state] = socialOAuthState{Provider: provider, Expires: now.Add(10 * time.Minute)}
 	s.socialMu.Unlock()
 
 	q := url.Values{}

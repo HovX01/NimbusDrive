@@ -152,6 +152,10 @@ func (s *Services) BeginTOTPEnrollment(ctx context.Context, profile domain.UserP
 			delete(s.totpPending, k)
 		}
 	}
+	if len(s.totpPending) >= maxPendingChallenges {
+		s.passkeyMu.Unlock()
+		return "", "", "", fmt.Errorf("%w: too many pending enrollments — try again shortly", domain.ErrValidation)
+	}
 	s.totpPending[challengeID] = pendingTOTPEnroll{telegramID: profile.TelegramID, secret: secret, expires: now.Add(10 * time.Minute)}
 	s.passkeyMu.Unlock()
 

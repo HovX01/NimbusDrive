@@ -36,6 +36,10 @@ const (
 	passkeyPurposeRegister = "register"
 	passkeyPurposeLogin    = "login"
 	passkeyChallengeTTL    = 5 * time.Minute
+	// maxPendingChallenges bounds the in-memory pending-ceremony maps
+	// (passkey/TOTP enrollment, social OAuth state) so unauthenticated
+	// ceremony-start spam cannot grow them without limit within a TTL.
+	maxPendingChallenges = 4096
 )
 
 // passkeyUser adapts a Telegram account to webauthn.User. The handle is the
@@ -132,6 +136,9 @@ func (s *Services) storePasskeyChallenge(purpose string, telegramID int64, label
 		if now.After(p.expires) {
 			delete(s.passkeyPending, k)
 		}
+	}
+	if len(s.passkeyPending) >= maxPendingChallenges {
+		return "", fmt.Errorf("%w: too many pending sign-ins — try again shortly", domain.ErrValidation)
 	}
 	s.passkeyPending[id] = pendingWebAuthn{
 		session:    session,

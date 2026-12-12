@@ -297,11 +297,14 @@ export function nimbusDemoBackendPlugin(): Plugin {
         if (pathname === "/api/v1/setup/status" && method === "GET") {
           return sendJson(res, 200, {
             configured: true,
-            authorized: !signedOut,
             access_key_required: false,
             passkey_available: true,
             totp_available: true,
           });
+        }
+
+        if (pathname === "/api/v1/auth/access-check" && method === "GET") {
+          return sendJson(res, 200, { status: "ok" });
         }
 
         if (pathname === "/api/v1/auth/resume" && method === "POST") {

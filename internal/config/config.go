@@ -83,7 +83,7 @@ func Load() (Config, error) {
 		AccessSecret:          strings.TrimSpace(os.Getenv("NIMBUS_ACCESS_SECRET")),
 		APIKey:                strings.TrimSpace(os.Getenv("NIMBUS_API_KEY")),
 		Public:                getenvBool("NIMBUS_PUBLIC", false),
-		JWTTTLHours:           getenvInt("JWT_TTL_HOURS", 72),
+		JWTTTLHours:           getenvInt("JWT_TTL_HOURS", 7*24),
 		TelegramAPIHash:       strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
 		TelegramBotAPIURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("TELEGRAM_BOT_API_URL")), "/"),
 		TelegramBotToken:      strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
@@ -143,6 +143,12 @@ func Load() (Config, error) {
 	}
 
 	// Auto-create JWT secret (Telegram-Drive style: no manual .env dance required).
+	// An operator-supplied secret must be long enough to resist offline
+	// HS256 brute-force from any captured token; short values fail closed
+	// instead of silently protecting real sessions.
+	if cfg.JWTSecret != "" && cfg.JWTSecret != "change-me-to-a-long-random-string" && len(cfg.JWTSecret) < 32 {
+		return Config{}, fmt.Errorf("JWT_SECRET must be at least 32 characters (or unset to auto-generate one in %s)", filepath.Join(cfg.DataDir, "jwt.secret"))
+	}
 	if cfg.JWTSecret == "" || cfg.JWTSecret == "change-me-to-a-long-random-string" {
 		secret, err := loadOrCreateSecretFile(cfg.DataDir, "jwt.secret")
 		if err != nil {

@@ -38,8 +38,40 @@ func (s *Server) trustedProxies() []netip.Prefix {
 	return app.DefaultTrustedProxyPrefixes()
 }
 
+type forwardedTrustKey struct{}
+
+// forwardedHeadersTrusted reports whether the direct peer was a trusted
+// proxy (stashed by realIPMiddleware before it rewrites RemoteAddr), i.e.
+// whether X-Forwarded-* / X-Real-IP style headers may be believed at all.
+// Outside the router (direct handler calls in tests) it defaults to false.
+func forwardedHeadersTrusted(r *http.Request) bool {
+	v, _ := r.Context().Value(forwardedTrustKey{}).(bool)
+	return v
+}
+
+func trustedProxyPeer(remoteAddr string, prefixes []netip.Prefix) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	for _, p := range prefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) realIPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trusted := trustedProxyPeer(r.RemoteAddr, s.trustedProxies())
+		ctx := context.WithValue(r.Context(), forwardedTrustKey{}, trusted)
+		r = r.WithContext(ctx)
 		ip := app.ResolveClientIP(r, s.trustedProxies())
 		if ip != "" && ip != r.RemoteAddr {
 			port := ""

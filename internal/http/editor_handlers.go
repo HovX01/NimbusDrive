@@ -117,6 +117,7 @@ func (s *Server) serveEditorProxy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "inline; filename=\""+url.PathEscape(filepath.Base(path))+"\"")
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
+	setUserContentHeaders(w)
 	http.ServeFile(w, r, path)
 }
 

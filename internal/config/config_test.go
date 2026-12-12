@@ -22,6 +22,46 @@ func TestLoadChunkDefaultsAndCap(t *testing.T) {
 	}
 }
 
+func TestLoadJWTDefaultTTLIsOneWeek(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("JWT_TTL_HOURS", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.JWTTTLHours != 7*24 {
+		t.Fatalf("default JWT TTL = %dh, want %dh (1 week)", cfg.JWTTTLHours, 7*24)
+	}
+
+	t.Setenv("JWT_TTL_HOURS", "48")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.JWTTTLHours != 48 {
+		t.Fatalf("JWT_TTL_HOURS=48 honored = %dh, want 48", cfg.JWTTTLHours)
+	}
+}
+
+func TestLoadRejectsWeakJWTSecret(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+
+	t.Setenv("JWT_SECRET", "too-short")
+	if _, err := Load(); err == nil {
+		t.Fatal("short JWT_SECRET must be rejected")
+	}
+
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef") // exactly 32
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("32-char JWT_SECRET must be accepted: %v", err)
+	}
+	if cfg.JWTSecret != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("JWT_SECRET not honored: %q", cfg.JWTSecret)
+	}
+}
+
 func TestLoadHonorsChunkSizeAndCapsAtTelegramLimit(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("MAX_CHUNK_SIZE", "")

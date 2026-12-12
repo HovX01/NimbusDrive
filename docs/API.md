@@ -40,17 +40,50 @@ From `data/access.secret` or `NIMBUS_ACCESS_SECRET`.
 
 When `NIMBUS_PUBLIC=true`, this is not required.
 
+The web UI never stores this secret in `localStorage`: presenting it once
+at the access screen (or via a one-time `?access=` link, stripped from the
+URL immediately) makes the server copy it into the HttpOnly `nimbus_gate`
+cookie, which then satisfies the gate on browser requests. A valid session
+token/cookie also satisfies the gate. Credentials are **never accepted from
+the URL** on API requests (`?access=` / `?token=` are rejected) — they leak
+into logs, history, and Referer headers.
+
 ### Telegram session (web UI)
 
-The drive UI uses Telegram OTP login → JWT:
+Telegram OTP login issues a session JWT (HS256, `JWT_TTL_HOURS`, default
+168h = 1 week). The web UI sends `X-Nimbus-Session: cookie` on
+`POST /api/v1/auth/sign-in` / `POST /api/v1/auth/resume`; the server then
+delivers the JWT only as the HttpOnly `nimbus_session` cookie
+(`Path=/api`, `SameSite=Lax`, `Secure` on HTTPS) and omits it from the JSON
+body, so page scripts never hold the raw token. The browser attaches the
+cookie to same-origin API calls automatically — including `<video>` /
+`<audio>` media URLs, which carry no credential at all. Refreshing the page
+just revalidates the cookie via `GET /auth/me`; it does not mint a new
+token or fire a new `#LOGIN` alert. Enrolling a passkey/TOTP rotates the
+session cookie (the pre-enrollment token is revoked). `POST /auth/logout`
+clears the cookie and revokes the presented token (`jti` denylist), so a
+copied Bearer token dies at logout too.
+
+Programmatic clients omit the opt-in header and keep the historical
+behavior — `{token, user}` in the body, sent as:
 
 ```http
 Authorization: Bearer <jwt>
 ```
 
-Obtain via `POST /api/v1/auth/sign-in` or `POST /api/v1/auth/resume`.
+A session is required for `/auth/me`, `/auth/logout`, `/settings/storage`,
+and is additionally bound to the authorized Telegram account.
 
-JWT is required for `/auth/me`, `/auth/logout`, `/settings/storage`.
+`GET /api/v1/auth/access-check` (inside the access-key gate) validates an
+access key without minting a session token or alerting — the UI probes it
+on load instead of using `/auth/resume`. Presenting the access secret (or
+a legacy unlock token) there copies it into the HttpOnly gate cookie.
+
+Login-adjacent endpoints are rate-limited per client IP (passkey/TOTP
+ceremonies, send-code, sign-in: 10/min; access-check: 30/min; returns
+`429 rate_limited`). `JWT_SECRET` shorter than 32 characters is rejected
+at startup. `GET /setup/status` is intentionally minimal pre-auth
+(`configured`, `access_key_required`, `passkey_available`, `totp_available`).
 
 ### Passkey / TOTP unlock (alternative to the access key)
 
@@ -58,13 +91,15 @@ After signing in once, enable a passkey and/or an authenticator-app (TOTP)
 code in **Settings → Security**. On later visits you can unlock the
 access-key gate with either instead of pasting `access.secret`; Telegram
 sign-in itself is unchanged (the existing Telegram session still resumes).
-A successful passkey/TOTP verification returns a short-lived `unlock_token`
-JWT — send it as `X-Nimbus-Access` in place of the access secret. It satisfies
-only the gate; it is not an API session token.
+A successful passkey/TOTP verification returns a short-lived (≤24h)
+`unlock_token` JWT — send it as `X-Nimbus-Access` in place of the access
+secret. It satisfies only the gate; it is not an API session token. With
+`X-Nimbus-Session: cookie` (the web UI) the token is instead set as the
+HttpOnly `nimbus_gate` cookie and omitted from the body.
 
 ```http
 POST /api/v1/auth/passkey/options   -> { challenge_id, options }
-POST /api/v1/auth/passkey/verify    -> { unlock_token }
+POST /api/v1/auth/passkey/verify    -> { unlock_token }   (or HttpOnly gate cookie)
 POST /api/v1/auth/totp/verify       -> { unlock_token }   # { "code": "123456" }
 ```
 
@@ -506,7 +541,7 @@ A pre-import safety copy of the live database is written to `/data/import-backup
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/v1/setup/status` | Public — configured, authorized |
+| GET | `/api/v1/setup/status` | Public — configured, access-key required, passkey/TOTP availability |
 | POST | `/api/v1/setup/telegram` | Set api_id / api_hash |
 | POST | `/api/v1/auth/send-code` | Start phone login |
 | POST | `/api/v1/auth/sign-in` | Submit OTP code |

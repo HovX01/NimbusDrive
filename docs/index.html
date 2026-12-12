@@ -168,7 +168,7 @@ Authorization: Bearer &lt;key&gt;</code></pre>
         <pre><code>X-Nimbus-Access: &lt;key from data/access.secret&gt;</code></pre>
 
         <h3>JWT (web UI)</h3>
-        <p>Telegram login → <code>Authorization: Bearer &lt;jwt&gt;</code> for UI session endpoints.</p>
+        <p>Telegram login → HttpOnly session cookie for the web UI; <code>Authorization: Bearer &lt;jwt&gt;</code> for programmatic clients.</p>
 
         <h2 id="storage">Storage API</h2>
 

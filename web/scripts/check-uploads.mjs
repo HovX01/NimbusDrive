@@ -155,8 +155,10 @@ let progress, processing = false;
 const success = api.uploadFile("token", "folder", files[0], value => { progress = value; }, () => { processing = true; });
 assert.equal(xhr.method, "POST");
 assert.equal(xhr.url, "/api/v1/files/upload");
-assert.equal(xhr.headers.Authorization, "Bearer token");
-assert.equal(xhr.headers["X-Nimbus-Access"], "access-key");
+// Session + gate auth ride the HttpOnly cookies — no credential headers from JS.
+assert.equal(xhr.headers.Authorization, undefined);
+assert.equal(xhr.headers["X-Nimbus-Access"], undefined);
+assert.equal(xhr.withCredentials, true);
 assert.equal(xhr.body.get("parent_id"), "folder");
 assert.equal(xhr.body.get("file").name, files[0].name);
 xhr.upload.onprogress({ lengthComputable: true, loaded: 10, total: 10 });

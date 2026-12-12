@@ -32,6 +32,11 @@ func (s *Services) ImportURL(ctx context.Context, parentID, rawURL, name string)
 
 	client := &http.Client{
 		Timeout: 30 * time.Minute,
+		// SSRF guard at connect time (see safeImportDialContext): resolving
+		// only at validation time would let DNS rebinding / a redirect to a
+		// private-resolving hostname slip through. No proxy either — a
+		// proxy would resolve server-side, outside the dialer's control.
+		Transport: &http.Transport{Proxy: nil, DialContext: safeImportDialContext},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return fmt.Errorf("%w: too many redirects", domain.ErrValidation)
@@ -108,6 +113,42 @@ func validateImportURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: host not allowed", domain.ErrValidation)
 	}
 	return u, nil
+}
+
+// safeImportDialContext resolves the hostname, refuses the connection if
+// *any* resolved address is non-public (loopback/private/link-local/
+// metadata), and dials a validated public IP directly. The transport
+// still uses the URL hostname for TLS ServerName verification, so: cert
+// validation is against the original host while the TCP peer is pinned to
+// a checked IP — DNS-rebinding safe.
+func safeImportDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	var resolver net.Resolver
+	ips, err := resolver.LookupIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no addresses for host %q", host)
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return nil, fmt.Errorf("host %q resolves to a non-public address", host)
+		}
+	}
+	d := net.Dialer{Timeout: 30 * time.Second}
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func isBlockedIP(ip net.IP) bool {

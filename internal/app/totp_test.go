@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/vrc/nimbus/internal/domain"
 )
 
@@ -140,5 +141,67 @@ func TestUnlockTokenRoundTrip(t *testing.T) {
 	}
 	if _, err := svc.ParseToken(session); err != nil {
 		t.Fatalf("session token rejected: %v", err)
+	}
+}
+
+func TestUnlockTokenCappedAt24Hours(t *testing.T) {
+	// Even with a 1-week session TTL, the JS-readable gate-unlock token
+	// must stay short-lived.
+	svc := &Services{JWTSecret: []byte("another-secret"), JWTTTL: 7 * 24 * time.Hour}
+	token, err := svc.MintUnlockToken(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := jwt.ParseWithClaims(token, &tokenClaims{}, func(tok *jwt.Token) (any, error) {
+		return svc.JWTSecret, nil
+	})
+	if err != nil || !parsed.Valid {
+		t.Fatalf("parse minted unlock token: %v", err)
+	}
+	claims := parsed.Claims.(*tokenClaims)
+	if got := claims.ExpiresAt.Time.Sub(claims.IssuedAt.Time); got != 24*time.Hour {
+		t.Fatalf("unlock token lifetime = %v, want 24h cap", got)
+	}
+	// The session token keeps the full configured lifetime.
+	raw, err := svc.issueToken(domain.UserProfile{TelegramID: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionClaims, err := svc.ParseToken(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionClaims.ExpiresAt.Time.Sub(sessionClaims.IssuedAt.Time); got != 7*24*time.Hour {
+		t.Fatalf("session token lifetime = %v, want 168h", got)
+	}
+}
+
+func TestRevokeTokenInvalidatesSessionOnly(t *testing.T) {
+	svc := &Services{JWTSecret: []byte("another-secret"), JWTTTL: time.Hour}
+	token, err := svc.issueToken(domain.UserProfile{TelegramID: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := svc.issueToken(domain.UserProfile{TelegramID: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.RevokeToken(token)
+	if _, err := svc.ParseToken(token); err == nil {
+		t.Fatal("revoked session token still parses")
+	}
+	if _, err := svc.ParseToken(other); err != nil {
+		t.Fatalf("unrevoked session token rejected: %v", err)
+	}
+	// Revoking garbage / unlock tokens is a no-op, not a panic, and unlock
+	// tokens are never consumed by the session revocation path.
+	svc.RevokeToken("not-a-jwt")
+	unlock, err := svc.MintUnlockToken(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.RevokeToken(unlock)
+	if !svc.IsUnlockToken(unlock) {
+		t.Fatal("unlock token consumed by session revocation")
 	}
 }

@@ -23,7 +23,6 @@ import {
   revokeShare,
   sendCode,
   sendToTelegram,
-  setAccessKey,
   setupStatus,
   setupTelegram,
   signIn,
@@ -46,7 +45,14 @@ import { toast } from "sonner";
 import { UploadPanel, type UploadJob } from "./components/UploadPanel";
 import { extractSharedURL, isShareTargetPath } from "./lib/shareTarget";
 
-const TOKEN_KEY = "nimbus_token";
+// The session JWT lives in the HttpOnly `nimbus_session` cookie (set by
+// sign-in/resume, cleared by logout); JavaScript cannot read it. This
+// non-secret marker only signals "session established" to the existing
+// token-parameter plumbing, which now authenticates via the cookie.
+// LEGACY_TOKEN_KEY is removed once on load so tokens stored by older
+// builds do not linger in localStorage.
+const SESSION_MARKER = "cookie";
+const LEGACY_TOKEN_KEY = "nimbus_token";
 
 type ToastKind = "success" | "error" | "info";
 
@@ -70,7 +76,14 @@ export default function App() {
   const [totpAvailable, setTotpAvailable] = useState(false);
   const [accessReady, setAccessReady] = useState(false);
   const [accessDraft, setAccessDraft] = useState("");
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
+    } catch {
+      /* storage unavailable — cookie session still works */
+    }
+    return null;
+  });
   const [user, setUser] = useState<User | null>(null);
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [parentId, setParentId] = useState("root");
@@ -131,9 +144,8 @@ export default function App() {
     let cancelled = false;
     (async () => {
       const params = new URLSearchParams(window.location.search);
-      const fromUrl = params.get("access");
-      if (fromUrl?.trim()) {
-        setAccessKey(fromUrl.trim());
+      const fromUrl = params.get("access")?.trim() || null;
+      if (fromUrl) {
         params.delete("access");
         const qs = params.toString();
         window.history.replaceState(
@@ -154,13 +166,16 @@ export default function App() {
           setAccessReady(true);
           return;
         }
-        // Trust a stored key only after the server confirms it, otherwise a
-        // stale key silently gates every later request behind a 401.
-        const stored = getAccessKey();
-        if (!stored) return;
+        // The gate credential lives in the HttpOnly gate cookie. Present a
+        // key only when one was just supplied via ?access= or is found in
+        // legacy localStorage (one-time migration: the server copies it
+        // into the cookie, then the local copy is removed); otherwise the
+        // probe validates whatever cookie is already there.
+        const legacy = fromUrl ?? getAccessKey();
         try {
-          await validateAccessKey(stored);
+          await validateAccessKey(legacy ?? "");
           if (cancelled) return;
+          if (legacy) clearAccessKey();
           setAccessReady(true);
         } catch (e) {
           if (cancelled) return;
@@ -185,25 +200,30 @@ export default function App() {
         setConfigured(s.configured);
         if (!s.configured) return;
 
-        const existing = localStorage.getItem(TOKEN_KEY);
-        if (existing) {
-          try {
-            const u = await me(existing);
-            if (cancelled) return;
-            setToken(existing);
-            setUser(u);
-            return;
-          } catch {
-            localStorage.removeItem(TOKEN_KEY);
-          }
+        // Refresh path: a valid session cookie is simply revalidated —
+        // no new token is minted and no #LOGIN alert fires. Only when
+        // there is no (valid) cookie but the Telegram session is still
+        // authorized do we silently resume, which sets a fresh cookie.
+        try {
+          const u = await me(SESSION_MARKER);
+          if (cancelled) return;
+          setToken(SESSION_MARKER);
+          setUser(u);
+          return;
+        } catch {
+          /* no/expired cookie — fall through to resume */
         }
 
-        if (s.authorized) {
+        // No pre-auth "authorized" hint anymore: just try the silent
+        // resume (401 = no Telegram session → login screen below).
+        try {
           const r = await resumeSession();
           if (cancelled) return;
-          localStorage.setItem(TOKEN_KEY, r.token);
-          setToken(r.token);
+          setToken(SESSION_MARKER);
           setUser(r.user);
+        } catch (e) {
+          if (isAccessKeyError((e as Error).message)) throw e;
+          /* not signed in — LoginScreen renders */
         }
       } catch (e) {
         if (!cancelled) {
@@ -255,8 +275,9 @@ export default function App() {
     setError("");
     setBusy(true);
     try {
+      // Server copies the validated secret into the HttpOnly gate cookie.
       await validateAccessKey(accessDraft);
-      setAccessKey(accessDraft);
+      clearAccessKey();
       setAccessReady(true);
       setAccessDraft("");
     } catch (e) {
@@ -272,8 +293,7 @@ export default function App() {
     setError("");
     setBusy(true);
     try {
-      const unlockToken = await loginWithPasskey();
-      setAccessKey(unlockToken);
+      await loginWithPasskey();
       setAccessReady(true);
     } catch (e) {
       setError((e as Error).message);
@@ -286,8 +306,7 @@ export default function App() {
     setError("");
     setBusy(true);
     try {
-      const unlockToken = await unlockWithTOTP(code);
-      setAccessKey(unlockToken);
+      await unlockWithTOTP(code);
       setAccessReady(true);
     } catch (e) {
       setError((e as Error).message);
@@ -354,8 +373,7 @@ export default function App() {
         phone_code_hash: phoneCodeHash,
         password: need2fa ? password : undefined,
       });
-      localStorage.setItem(TOKEN_KEY, r.token);
-      setToken(r.token);
+      setToken(SESSION_MARKER);
       setUser(r.user);
     } catch (e) {
       const msg = (e as Error).message;
@@ -377,7 +395,6 @@ export default function App() {
     } catch {
       /* ignore */
     }
-    localStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setUser(null);
   }
@@ -821,10 +838,7 @@ export default function App() {
 
   function onDownload(id: string) {
     if (!token) return;
-    const headers: HeadersInit = { Authorization: `Bearer ${token}` };
-    const access = getAccessKey();
-    if (access) (headers as Record<string, string>)["X-Nimbus-Access"] = access;
-    fetch(downloadUrl(id), { headers })
+    fetch(downloadUrl(id))
       .then(async (res) => {
         if (!res.ok) throw new Error("Download failed");
         const blob = await res.blob();

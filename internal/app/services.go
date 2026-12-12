@@ -80,6 +80,13 @@ type Services struct {
 	passkeyPending map[string]pendingWebAuthn
 	totpPending    map[string]pendingTOTPEnroll
 	totpAttempts   map[string]*totpAttemptState
+
+	// tokenMu guards revokedTokens: jti → expiry of revoked session tokens
+	// (logout / rotation). In-memory by design — a server restart drops the
+	// list, and tokens then live out their TTL again (bounded by the
+	// session TTL and the Telegram-session check on every request).
+	tokenMu       sync.Mutex
+	revokedTokens map[string]time.Time
 }
 
 type tokenClaims struct {
@@ -183,6 +190,7 @@ func (s *Services) issueToken(p domain.UserProfile) (string, error) {
 		TelegramID: p.TelegramID,
 		Username:   p.Username,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        uuid.NewString(),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(s.JWTTTL)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			Subject:   fmt.Sprintf("%d", p.TelegramID),
@@ -192,9 +200,19 @@ func (s *Services) issueToken(p domain.UserProfile) (string, error) {
 	return t.SignedString(s.JWTSecret)
 }
 
+// IssueSessionToken mints a fresh session JWT for rotation after a
+// security-sensitive change (passkey/TOTP enrollment). Pair with
+// RevokeToken(old) so a pre-change cookie/token stops working at once.
+func (s *Services) IssueSessionToken(p domain.UserProfile) (string, error) {
+	return s.issueToken(p)
+}
+
 func (s *Services) ParseToken(token string) (tokenClaims, error) {
 	parsed, err := jwt.ParseWithClaims(token, &tokenClaims{}, func(t *jwt.Token) (any, error) {
 		if t.Method != jwt.SigningMethodHS256 {
+			return nil, domain.ErrUnauthorized
+		}
+		if claims, ok := t.Claims.(*tokenClaims); ok && s.isRevoked(claims.ID) {
 			return nil, domain.ErrUnauthorized
 		}
 		return s.JWTSecret, nil
@@ -213,18 +231,87 @@ func (s *Services) ParseToken(token string) (tokenClaims, error) {
 	return *claims, nil
 }
 
-// MintUnlockToken issues a short-lived token that satisfies only the
-// X-Nimbus-Access gate (the browser stores it in place of the access key
-// after a passkey or TOTP login). It is not an API session.
-func (s *Services) MintUnlockToken(telegramID int64) (string, error) {
-	ttl := s.JWTTTL
-	if ttl <= 0 {
-		ttl = 72 * time.Hour
+// RevokeToken invalidates a session token immediately (logout / rotation)
+// by recording its jti until the token would have expired anyway. It is a
+// no-op for unparsable, purpose-tagged (unlock), or already-expired tokens.
+// The signature is verified first so nobody can revoke arbitrary jtis.
+func (s *Services) RevokeToken(token string) {
+	if token == "" || len(s.JWTSecret) == 0 {
+		return
 	}
+	parsed, err := jwt.ParseWithClaims(token, &tokenClaims{}, func(t *jwt.Token) (any, error) {
+		if t.Method != jwt.SigningMethodHS256 {
+			return nil, domain.ErrUnauthorized
+		}
+		return s.JWTSecret, nil
+	})
+	if err != nil || !parsed.Valid {
+		return
+	}
+	claims, ok := parsed.Claims.(*tokenClaims)
+	if !ok || claims.Purpose != "" || claims.ID == "" || claims.ExpiresAt == nil {
+		return
+	}
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	if s.revokedTokens == nil {
+		s.revokedTokens = map[string]time.Time{}
+	}
+	s.pruneRevokedLocked(time.Now())
+	if claims.ExpiresAt.Time.After(time.Now()) {
+		s.revokedTokens[claims.ID] = claims.ExpiresAt.Time
+	}
+}
+
+func (s *Services) isRevoked(jti string) bool {
+	if jti == "" {
+		return false
+	}
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	exp, ok := s.revokedTokens[jti]
+	return ok && time.Now().Before(exp)
+}
+
+func (s *Services) pruneRevokedLocked(now time.Time) {
+	for jti, exp := range s.revokedTokens {
+		if !now.Before(exp) {
+			delete(s.revokedTokens, jti)
+		}
+	}
+}
+
+// SessionTTL is the effective session-token lifetime: the configured
+// JWTTTL, or the 1-week default when unset (config supplies 168h via
+// JWT_TTL_HOURS; the fallback covers services built without config).
+func (s *Services) SessionTTL() time.Duration {
+	if s.JWTTTL > 0 {
+		return s.JWTTTL
+	}
+	return 7 * 24 * time.Hour
+}
+
+// UnlockTTL is the access-gate unlock-token lifetime: the session TTL
+// capped at 24h. Unlock tokens bypass the deployment gate (and can resume
+// a session), so they stay short-lived even though sessions last a week;
+// re-unlocking with passkey/TOTP is cheap.
+func (s *Services) UnlockTTL() time.Duration {
+	if ttl := s.SessionTTL(); ttl < 24*time.Hour {
+		return ttl
+	}
+	return 24 * time.Hour
+}
+
+// MintUnlockToken issues a short-lived token that satisfies only the
+// X-Nimbus-Access gate (delivered to the browser as an HttpOnly gate
+// cookie after a passkey or TOTP login). It is not an API session.
+func (s *Services) MintUnlockToken(telegramID int64) (string, error) {
+	ttl := s.UnlockTTL()
 	claims := tokenClaims{
 		TelegramID: telegramID,
 		Purpose:    tokenPurposeUnlock,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        uuid.NewString(),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			Subject:   fmt.Sprintf("%d", telegramID),
@@ -241,6 +328,9 @@ func (s *Services) IsUnlockToken(token string) bool {
 	}
 	parsed, err := jwt.ParseWithClaims(token, &tokenClaims{}, func(t *jwt.Token) (any, error) {
 		if t.Method != jwt.SigningMethodHS256 {
+			return nil, domain.ErrUnauthorized
+		}
+		if claims, ok := t.Claims.(*tokenClaims); ok && s.isRevoked(claims.ID) {
 			return nil, domain.ErrUnauthorized
 		}
 		return s.JWTSecret, nil
