@@ -527,14 +527,21 @@ func (s *Store) Replace(ctx context.Context, id, name string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET name = ?, status = 'ready', updated_at = ? WHERE id = ?`, name, now, id); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
+	// Refresh the search index in the same transaction. Overwriting through
+	// S3/WebDAV used to pay for two additional serialized SQLite write
+	// transactions after this commit. Update triggers have already marked the
+	// old and new rows dirty, so if the index is still building or a statement
+	// fails, PrepareSearch can still repair the rows from those markers.
+	var indexReady bool
+	if err := tx.QueryRowContext(ctx, searchIndexReady).Scan(&indexReady); err == nil && indexReady {
+		if previousID != "" {
+			if err := deleteFTS(ctx, tx, previousID); err == nil {
+				_, _ = tx.ExecContext(ctx, `DELETE FROM nodes_fts_dirty WHERE id = ?`, previousID)
+			}
+		}
+		_ = refreshFTS(ctx, tx, []string{id})
 	}
-	if previousID != "" {
-		_ = s.removeFTS(ctx, previousID)
-	}
-	_ = s.upsertFTS(ctx, id)
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) Rename(ctx context.Context, id, name string) error {

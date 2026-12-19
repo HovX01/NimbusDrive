@@ -111,7 +111,7 @@ func CreateBucketFor(ctx context.Context, svc *app.Services, cred Credential, na
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		return BucketInfo{}, err
 	}
-	node, err := svc.Mkdir(ctx, parentID, name)
+	node, err := svc.MkdirInFolder(ctx, parentID, name)
 	if err != nil {
 		return BucketInfo{}, err
 	}

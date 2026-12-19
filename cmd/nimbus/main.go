@@ -20,6 +20,7 @@ import (
 	"github.com/vrc/nimbus/internal/s3gw"
 	"github.com/vrc/nimbus/internal/store/sqlite"
 	"github.com/vrc/nimbus/internal/telegram"
+	"github.com/vrc/nimbus/internal/webdavgw"
 )
 
 func main() {
@@ -241,6 +242,27 @@ func main() {
 		log.Printf("s3 gateway disabled (NIMBUS_S3_ENABLED=true to enable, access key %s)", s3cfg.AccessKey)
 	}
 
+	var webdavSrv *http.Server
+	if cfg.WebDAVEnabled {
+		dav, err := webdavgw.New(svc, cfg.DataDir)
+		if err != nil {
+			log.Fatalf("webdav gateway: %v", err)
+		}
+		webdavSrv = &http.Server{
+			Addr:              ":" + cfg.WebDAVPort,
+			Handler:           dav.Handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() {
+			log.Printf("webdav gateway listening on http://localhost:%s (basic auth access key %s)", cfg.WebDAVPort, s3cfg.AccessKey)
+			if err := webdavSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Fatalf("webdav gateway: %v", err)
+			}
+		}()
+	} else {
+		log.Printf("webdav gateway disabled (NIMBUS_WEBDAV_ENABLED=true to enable, access key %s)", s3cfg.AccessKey)
+	}
+
 	go func() {
 		log.Printf("nimbus listening on http://localhost:%s", cfg.Port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -260,6 +282,9 @@ func main() {
 	_ = srv.Shutdown(shutdownCtx)
 	if s3srv != nil {
 		_ = s3srv.Shutdown(shutdownCtx)
+	}
+	if webdavSrv != nil {
+		_ = webdavSrv.Shutdown(shutdownCtx)
 	}
 	log.Println("nimbus stopped")
 }

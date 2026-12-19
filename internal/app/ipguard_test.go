@@ -363,6 +363,45 @@ func TestIPGuardManagementValidation(t *testing.T) {
 	}
 }
 
+func TestIPGuardConcurrentSettingsAndEvaluate(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeIPGuardRepo()
+	g := testGuard(IPGuardMonitor, repo, nil, nil, nil)
+
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				_ = g.Enabled()
+				_ = g.CurrentTrustedProxies()
+				ip := fmt.Sprintf("203.0.113.%d", (w+i)%5)
+				if _, err := g.Evaluate(ctx, ip, "GET /api/v1/files", "test"); err != nil {
+					t.Errorf("evaluate %s: %v", ip, err)
+					return
+				}
+				g.RecordOutcome(ctx, ip, 200)
+			}
+		}(w)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			g.ApplyPersistedSettings(domain.IPGuardSettings{Mode: string(IPGuardEnforce)})
+			_ = g.CurrentMode()
+			_ = g.Enabled()
+			g.ApplyPersistedSettings(domain.IPGuardSettings{Mode: string(IPGuardMonitor)})
+		}
+	}()
+	wg.Wait()
+
+	if g.CurrentMode() != IPGuardMonitor {
+		t.Fatalf("final mode = %q, want monitor", g.CurrentMode())
+	}
+}
+
 func TestIPGuardUISettingsOverrideEnvAndReset(t *testing.T) {
 	ctx := context.Background()
 	repo := newFakeIPGuardRepo()

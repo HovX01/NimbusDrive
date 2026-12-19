@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vrc/nimbus/internal/domain"
@@ -59,9 +60,14 @@ type IPGuard struct {
 	NotifyChannel string // human-readable channel name for status/docs
 	// GeoLookup resolves a public IP to location/ASN (ip2geo databases).
 	// Nil disables enrichment; lookups are local and fast.
-	GeoLookup  func(ctx context.Context, ip string) (domain.IPGeoInfo, bool)
-	GeoReady   func() bool
-	mu         sync.Mutex
+	GeoLookup func(ctx context.Context, ip string) (domain.IPGeoInfo, bool)
+	GeoReady  func() bool
+	mu        sync.Mutex
+	// runtime publishes the request-hot settings (mode and trusted proxies)
+	// as an immutable snapshot so per-request checks do not contend on mu.
+	runtime    atomic.Pointer[ipGuardRuntime]
+	cacheMu    sync.RWMutex
+	outcomeMu  sync.Mutex
 	mode       IPGuardMode
 	envMode    IPGuardMode
 	modeFromUI bool
@@ -90,6 +96,11 @@ type IPGuard struct {
 	async          bool
 	now            func() time.Time
 	wg             sync.WaitGroup
+}
+
+type ipGuardRuntime struct {
+	mode           IPGuardMode
+	trustedProxies []netip.Prefix
 }
 
 type ipOutcomeState struct {
@@ -193,6 +204,7 @@ func NewIPGuard(repo domain.IPGuardRepository, mode IPGuardMode, allowStatic, bl
 	if len(g.envProxies) > 0 {
 		g.trustedProxies = ParseTrustedProxies(g.envProxies)
 	}
+	g.runtime.Store(&ipGuardRuntime{mode: g.mode, trustedProxies: g.trustedProxies})
 	return g
 }
 
@@ -200,6 +212,9 @@ func NewIPGuard(repo domain.IPGuardRepository, mode IPGuardMode, allowStatic, bl
 func (g *IPGuard) CurrentMode() IPGuardMode {
 	if g == nil {
 		return IPGuardOff
+	}
+	if rt := g.runtime.Load(); rt != nil {
+		return rt.mode
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -267,13 +282,20 @@ func (g *IPGuard) CurrentTrustedProxies() []netip.Prefix {
 	if g == nil {
 		return nil
 	}
+	if rt := g.runtime.Load(); rt != nil {
+		return rt.trustedProxies
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.trustedProxies
 }
 
 func (g *IPGuard) Enabled() bool {
-	return g != nil && g.CurrentMode() != IPGuardOff && g.CurrentMode() != ""
+	if g == nil {
+		return false
+	}
+	mode := g.CurrentMode()
+	return mode != IPGuardOff && mode != ""
 }
 
 // ApplyPersistedSettings applies UI-saved settings over the environment
@@ -334,6 +356,7 @@ func (g *IPGuard) ApplyPersistedSettings(settings domain.IPGuardSettings) {
 			g.trustedProxies = nil
 		}
 	}
+	g.runtime.Store(&ipGuardRuntime{mode: g.mode, trustedProxies: g.trustedProxies})
 	g.mu.Unlock()
 	g.Invalidate()
 }
@@ -677,9 +700,9 @@ func applyDecision(check *IPCheck, decision domain.IPGuardDecision, mode IPGuard
 }
 
 func (g *IPGuard) cached(ip string, now time.Time) (ipGuardCacheEntry, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.cacheMu.RLock()
 	entry, ok := g.cache[ip]
+	g.cacheMu.RUnlock()
 	if !ok || now.After(entry.expires) {
 		return ipGuardCacheEntry{}, false
 	}
@@ -693,8 +716,7 @@ func (g *IPGuard) storeCache(ip string, check IPCheck, now time.Time) {
 	} else if check.Allowed && !check.Pending {
 		decision = domain.IPGuardAllow
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.cacheMu.Lock()
 	if g.cache == nil {
 		g.cache = map[string]ipGuardCacheEntry{}
 	}
@@ -702,6 +724,7 @@ func (g *IPGuard) storeCache(ip string, check IPCheck, now time.Time) {
 		decision: decision, blocked: check.Blocked, pending: check.Pending, allowed: check.Allowed,
 		entryID: entryID(check.Entry), expires: now.Add(ipGuardCacheTTL),
 	}
+	g.cacheMu.Unlock()
 }
 
 func entryID(e *domain.IPGuardEntry) string {
@@ -716,10 +739,12 @@ func (g *IPGuard) Invalidate() {
 	if g == nil {
 		return
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.cacheMu.Lock()
 	g.cache = map[string]ipGuardCacheEntry{}
+	g.cacheMu.Unlock()
+	g.outcomeMu.Lock()
 	g.outcomes = map[string]ipOutcomeState{}
+	g.outcomeMu.Unlock()
 }
 
 // RecordOutcome records a completed response status for an exact-IP entry
@@ -747,16 +772,16 @@ func (g *IPGuard) RecordOutcome(ctx context.Context, ip string, status int) {
 			g.sendFailureAlert(ctx, ip, count, status)
 		}
 	}
-	g.mu.Lock()
+	g.outcomeMu.Lock()
 	if g.outcomes == nil {
 		g.outcomes = map[string]ipOutcomeState{}
 	}
 	if prev, ok := g.outcomes[ip]; ok && prev.status == status && now.Sub(prev.at) < ipOutcomeThrottle {
-		g.mu.Unlock()
+		g.outcomeMu.Unlock()
 		return
 	}
 	g.outcomes[ip] = ipOutcomeState{status: status, at: now}
-	g.mu.Unlock()
+	g.outcomeMu.Unlock()
 	if err := g.Repo.UpdateIPGuardOutcome(ctx, ip, status); err != nil && !errors.Is(err, domain.ErrNotFound) {
 		log.Printf("ip guard: recording outcome for %s failed: %v", ip, err)
 	}

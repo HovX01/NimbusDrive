@@ -30,6 +30,7 @@ const (
 type Server struct {
 	svc       *app.Services
 	cfg       Config
+	loader    *CredentialLoader
 	dataDir   string
 	multipart *multipartTracker
 	namespace *sync.RWMutex
@@ -45,7 +46,15 @@ type Server struct {
 func New(svc *app.Services, cfg Config, dataDir string) *Server {
 	t := newMultipartTracker(dataDir)
 	go t.cleanStale()
-	return &Server{svc: svc, cfg: cfg, dataDir: dataDir, multipart: t, namespace: &sync.RWMutex{}, authLimit: newAuthLimiter()}
+	return &Server{
+		svc:       svc,
+		cfg:       cfg,
+		loader:    NewCredentialLoader(dataDir, cfg.Enabled, cfg.Region),
+		dataDir:   dataDir,
+		multipart: t,
+		namespace: &sync.RWMutex{},
+		authLimit: newAuthLimiter(),
+	}
 }
 
 // clientIP resolves the real client IP (honoring forwarding headers only
@@ -89,7 +98,13 @@ func (s *Server) Handler() http.Handler {
 			writeS3Error(w, r, http.StatusTooManyRequests, codeSlowDown, "too many failed authentication attempts; retry later")
 			return
 		}
-		cfg, err := Load(s.dataDir, s.cfg.Enabled, s.cfg.Region)
+		var cfg Config
+		var err error
+		if s.loader != nil {
+			cfg, err = s.loader.Load()
+		} else {
+			cfg, err = Load(s.dataDir, s.cfg.Enabled, s.cfg.Region)
+		}
 		if err != nil {
 			writeS3Error(w, r, http.StatusInternalServerError, codeInternalError, "cannot load S3 credentials")
 			return
@@ -263,7 +278,7 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request, bucket str
 		writeS3Error(w, r, http.StatusInternalServerError, codeInternalError, err.Error())
 		return
 	}
-	if _, err := s.svc.Mkdir(r.Context(), parentID, bucket); err != nil {
+	if _, err := s.svc.MkdirInFolder(r.Context(), parentID, bucket); err != nil {
 		writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 		return
 	}
@@ -613,7 +628,7 @@ func (s *Server) storeObject(ctx context.Context, bucket, key, contentType strin
 		return domain.Node{}, err
 	}
 	// Stage under a unique name so concurrent PUTs cannot expose partial objects.
-	node, err := s.svc.StageObject(ctx, folder.ID, uuid.NewString(), contentType, reader)
+	node, err := s.svc.StageObjectInFolder(ctx, folder.ID, uuid.NewString(), contentType, reader)
 	if err != nil {
 		return domain.Node{}, err
 	}
@@ -621,7 +636,12 @@ func (s *Server) storeObject(ctx context.Context, bucket, key, contentType strin
 		_ = s.svc.Delete(ctx, node.ID)
 		return domain.Node{}, err
 	}
-	return s.svc.Nodes.Get(ctx, node.ID)
+	// Replace publishes the staged row under name and marks it ready; avoid
+	// re-reading metadata the caller only needs for the ETag.
+	node.Name = name
+	node.Status = domain.StatusReady
+	node.UpdatedAt = time.Now().UTC()
+	return node, nil
 }
 
 // shortcut: keys follow drive path/name rules; use a separate key index for flat S3 namespaces.

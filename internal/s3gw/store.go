@@ -78,7 +78,7 @@ func namespaceParentID(ctx context.Context, svc *app.Services, cred Credential, 
 	case errors.Is(err, domain.ErrNotFound) && !create:
 		return "", err
 	case errors.Is(err, domain.ErrNotFound):
-		child, err := svc.Mkdir(ctx, rootID, container)
+		child, err := svc.MkdirInFolder(ctx, rootID, container)
 		if errors.Is(err, domain.ErrConflict) {
 			child, err = svc.Nodes.FindChildByName(ctx, rootID, container)
 		}
@@ -152,7 +152,7 @@ func (s *Server) ensureFolderPath(ctx context.Context, startID, path string) (do
 			}
 			node = child
 		case errors.Is(err, domain.ErrNotFound):
-			child, err = s.svc.Mkdir(ctx, node.ID, seg)
+			child, err = s.svc.MkdirInFolder(ctx, node.ID, seg)
 			if errors.Is(err, domain.ErrConflict) {
 				child, err = s.svc.Nodes.FindChildByName(ctx, node.ID, seg)
 			}

@@ -93,7 +93,28 @@ For 50 MiB chunks, set `CHUNK_SIZE=52428800` and `UPLOAD_WORKERS=3` in the Nimbu
 
 A 2 GiB object uses 41 Telegram chunks at 50 MiB or 11 chunks at 200 MiB. Multipart backup parts are staged on disk until completion; keep enough free space for the backups arriving together. Nimbus returns S3 `SlowDown` when it cannot reserve staging space.
 
-Run `go test ./internal/s3gw ./internal/app ./internal/store/sqlite` for gateway/storage checks. Set `NIMBUS_TEST_RUSTIC` to a Rustic executable to include local backup, S3 replication, byte-for-byte restore, integrity checks, and pruning.
+Run `go test ./internal/s3gw ./internal/webdavgw ./internal/app ./internal/store/sqlite` for gateway/storage checks. Set `NIMBUS_TEST_RUSTIC` to a Rustic executable to include local backup, S3 replication, byte-for-byte restore, integrity checks, and pruning.
+
+### WebDAV gateway
+
+Enable `NIMBUS_WEBDAV_ENABLED=true` and point a WebDAV client at port `9092` (or its HTTPS reverse proxy). It is a separate listener, like the S3 gateway, and uses the **same credentials from Settings > S3 Access**: the Basic-auth username is the S3 access key and the password is the S3 secret key. Use HTTPS in front of it; Basic auth is only as private as the connection.
+
+The primary credential is rooted at the drive itself, so `/` lists your top-level folders and files. Additional S3 credentials are rooted at their isolated `.s3-<id>` namespace, exactly as in S3. The `.s3-*` containers are hidden from the primary namespace. Read-only S3 credentials are enforced as read-only in WebDAV too.
+
+Supported methods include `OPTIONS`, `PROPFIND` (Depth 0/1/infinity), `GET`, `HEAD` (with byte ranges and ETags), `PUT`, `MKCOL`, `DELETE`, `COPY`, `MOVE`, `LOCK`, and `UNLOCK`. `PUT` uploads are staged and published atomically: a failed or truncated upload leaves any existing file untouched. `DELETE` moves items to the drive trash, not permanent deletion. `PROPPATCH` cannot store dead properties: Nimbus returns a 207 MultiStatus that refuses each property with 403 because it does not persist arbitrary WebDAV properties. Locks are class 2 and held in memory, so they reset when the process restarts.
+
+Example rclone remote:
+
+```ini
+[nimbus]
+type = webdav
+url = https://your-domain.example
+vendor = other
+user = <S3 access key>
+pass = <S3 secret key>
+```
+
+Then `rclone lsd nimbus:` or `rclone mount nimbus: /mnt/nimbus`. For macOS Finder use **Go > Connect to Server** with `https://your-domain.example:9092/`; Windows can map a network drive with WebClient, though Windows may require its Basic-auth-over-HTTP policy to be relaxed when testing without TLS.
 
 ### Database backup to Telegram
 

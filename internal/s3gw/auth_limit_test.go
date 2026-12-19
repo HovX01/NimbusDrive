@@ -2,6 +2,7 @@ package s3gw
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,6 +74,54 @@ func TestAuthLimiterLockoutWindowAndReset(t *testing.T) {
 	now = now.Add(authFailWindow + time.Second)
 	if l.recordFailure("1.2.3.4") {
 		t.Fatal("stale-window failure triggered lockout")
+	}
+}
+
+func TestAuthLimiterConcurrentFastPath(t *testing.T) {
+	l := newAuthLimiter()
+	l.reset("192.0.2.1")
+	if _, locked := l.locked("192.0.2.1"); locked {
+		t.Fatal("fresh ip locked")
+	}
+
+	const workers = 8
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			ip := fmt.Sprintf("198.51.100.%d", w)
+			lockouts := 0
+			for i := 0; i < authMaxFailures; i++ {
+				_, _ = l.locked(ip)
+				if l.recordFailure(ip) {
+					lockouts++
+				}
+			}
+			if lockouts != 1 {
+				t.Errorf("%s lockouts = %d, want 1", ip, lockouts)
+			}
+			if _, locked := l.locked(ip); !locked {
+				t.Errorf("%s not locked after threshold", ip)
+			}
+			l.reset(ip)
+			if _, locked := l.locked(ip); locked {
+				t.Errorf("%s still locked after reset", ip)
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	for i := 0; i < authMaxFailures-1; i++ {
+		if l.recordFailure("203.0.113.9") {
+			t.Fatalf("failure %d triggered lockout early", i+1)
+		}
+	}
+	if !l.recordFailure("203.0.113.9") {
+		t.Fatal("threshold failure did not trigger lockout")
+	}
+	if _, locked := l.locked("203.0.113.9"); !locked {
+		t.Fatal("not locked after threshold")
 	}
 }
 

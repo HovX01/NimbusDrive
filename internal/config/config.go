@@ -47,6 +47,8 @@ type Config struct {
 	S3Enabled             bool
 	S3Port                string
 	S3Region              string
+	WebDAVEnabled         bool
+	WebDAVPort            string
 	// IP guard: see internal/app.IPGuard. Mode is off|monitor|enforce.
 	IPGuardMode    string
 	IPAllowlist    []string // NIMBUS_IP_ALLOWLIST (IPs/CIDRs, always allowed)
@@ -107,6 +109,8 @@ func Load() (Config, error) {
 		S3Enabled:             getenvBool("NIMBUS_S3_ENABLED", false),
 		S3Port:                getenv("NIMBUS_S3_PORT", "9091"),
 		S3Region:              strings.TrimSpace(os.Getenv("NIMBUS_S3_REGION")),
+		WebDAVEnabled:         getenvBool("NIMBUS_WEBDAV_ENABLED", false),
+		WebDAVPort:            getenv("NIMBUS_WEBDAV_PORT", "9092"),
 		IPGuardMode:           strings.ToLower(getenv("NIMBUS_IP_GUARD_MODE", "monitor")),
 		IPAllowlist:           splitCSV(os.Getenv("NIMBUS_IP_ALLOWLIST")),
 		IPBlocklist:           splitCSV(os.Getenv("NIMBUS_IP_BLOCKLIST")),

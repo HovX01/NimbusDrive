@@ -26,7 +26,7 @@ COPY docs /app/docs
 ENV DATA_DIR=/data
 ENV WEB_DIR=/app/web
 ENV PORT=8080
-EXPOSE 8080
+EXPOSE 8080 9091 9092
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD wget -qO- "http://127.0.0.1:${PORT}/health" >/dev/null || exit 1
 VOLUME ["/data"]

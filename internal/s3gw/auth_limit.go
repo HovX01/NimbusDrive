@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,6 +38,11 @@ type authLimiter struct {
 	mu       sync.Mutex
 	attempts map[string]*authAttemptState
 	now      func() time.Time
+	// tracked is a lock-free "map may be non-empty" hint so the common
+	// authenticated request can skip the mutex in locked/reset. Entries are
+	// only added via recordFailure and removed under mu, which keeps the hint
+	// conservative enough to never hide a live lockout.
+	tracked atomic.Bool
 }
 
 func newAuthLimiter() *authLimiter {
@@ -45,7 +51,7 @@ func newAuthLimiter() *authLimiter {
 
 // locked reports whether ip is currently locked out and, if so, for how long.
 func (l *authLimiter) locked(ip string) (time.Duration, bool) {
-	if l == nil || ip == "" {
+	if l == nil || ip == "" || !l.tracked.Load() {
 		return 0, false
 	}
 	l.mu.Lock()
@@ -83,6 +89,7 @@ func (l *authLimiter) recordFailure(ip string) bool {
 		st = &authAttemptState{windowStart: now}
 		l.attempts[ip] = st
 	}
+	l.tracked.Store(true)
 	st.failures++
 	if st.failures < authMaxFailures {
 		return false
@@ -98,12 +105,15 @@ func (l *authLimiter) recordFailure(ip string) bool {
 
 // reset clears any failure/lockout state for ip after a successful auth.
 func (l *authLimiter) reset(ip string) {
-	if l == nil || ip == "" {
+	if l == nil || ip == "" || !l.tracked.Load() {
 		return
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	delete(l.attempts, ip)
+	if len(l.attempts) == 0 {
+		l.tracked.Store(false)
+	}
+	l.mu.Unlock()
 }
 
 func (l *authLimiter) sweepExpired(now time.Time) {
@@ -111,6 +121,9 @@ func (l *authLimiter) sweepExpired(now time.Time) {
 		if st.failures == 0 && !now.Before(st.lockedUntil) && now.Sub(st.windowStart) > authFailWindow {
 			delete(l.attempts, ip)
 		}
+	}
+	if len(l.attempts) == 0 {
+		l.tracked.Store(false)
 	}
 }
 

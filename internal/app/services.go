@@ -374,6 +374,22 @@ func (s *Services) Mkdir(ctx context.Context, parentID, name string) (domain.Nod
 	if _, err := s.Nodes.Get(ctx, parentID); err != nil {
 		return domain.Node{}, err
 	}
+	return s.mkdir(ctx, parentID, name)
+}
+
+// MkdirInFolder creates a folder under a parent the caller already resolved
+// and validated as an existing folder, avoiding a redundant metadata lookup.
+func (s *Services) MkdirInFolder(ctx context.Context, parentID, name string) (domain.Node, error) {
+	if err := domain.ValidateNodeName(name); err != nil {
+		return domain.Node{}, err
+	}
+	if parentID == "" {
+		parentID = "root"
+	}
+	return s.mkdir(ctx, parentID, name)
+}
+
+func (s *Services) mkdir(ctx context.Context, parentID, name string) (domain.Node, error) {
 	pid := parentID
 	return s.Nodes.Create(ctx, domain.Node{
 		ParentID: &pid,
@@ -385,15 +401,22 @@ func (s *Services) Mkdir(ctx context.Context, parentID, name string) (domain.Nod
 }
 
 func (s *Services) Upload(ctx context.Context, parentID, filename string, mimeType string, r io.Reader, size int64) (domain.Node, error) {
-	return s.upload(ctx, parentID, filename, mimeType, r, true, size)
+	return s.upload(ctx, parentID, filename, mimeType, r, true, size, false)
 }
 
 // StageObject streams without dedup; the S3 gateway publishes it with Nodes.Replace.
 func (s *Services) StageObject(ctx context.Context, parentID, filename, mimeType string, r io.Reader) (domain.Node, error) {
-	return s.upload(ctx, parentID, filename, mimeType, r, false, 0)
+	return s.upload(ctx, parentID, filename, mimeType, r, false, 0, false)
 }
 
-func (s *Services) upload(ctx context.Context, parentID, filename string, mimeType string, r io.Reader, dedup bool, size int64) (domain.Node, error) {
+// StageObjectInFolder is StageObject for callers that already resolved and
+// validated the parent folder (S3/WebDAV upload paths). It skips the redundant
+// parent metadata lookup.
+func (s *Services) StageObjectInFolder(ctx context.Context, parentID, filename, mimeType string, r io.Reader) (domain.Node, error) {
+	return s.upload(ctx, parentID, filename, mimeType, r, false, 0, true)
+}
+
+func (s *Services) upload(ctx context.Context, parentID, filename string, mimeType string, r io.Reader, dedup bool, size int64, parentValidated bool) (domain.Node, error) {
 	filename = domain.SanitizeDownloadName(filename)
 	if err := domain.ValidateNodeName(filename); err != nil {
 		return domain.Node{}, err
@@ -401,13 +424,17 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 	if parentID == "" {
 		parentID = "root"
 	}
-	if _, err := s.Nodes.Get(ctx, parentID); err != nil {
-		return domain.Node{}, err
+	if !parentValidated {
+		if _, err := s.Nodes.Get(ctx, parentID); err != nil {
+			return domain.Node{}, err
+		}
 	}
-	var nameErr error
-	filename, nameErr = s.uniqueChildName(ctx, parentID, filename)
-	if nameErr != nil {
-		return domain.Node{}, nameErr
+	if dedup {
+		var nameErr error
+		filename, nameErr = s.uniqueChildName(ctx, parentID, filename)
+		if nameErr != nil {
+			return domain.Node{}, nameErr
+		}
 	}
 	if mimeType == "" || (dedup && mimeType == "application/octet-stream") {
 		if guessed := mime.TypeByExtension(filepath.Ext(filename)); guessed != "" {
@@ -415,6 +442,23 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 		} else if mimeType == "" {
 			mimeType = "application/octet-stream"
 		}
+	}
+
+	// StageObject callers normally pass a random UUID, so try the insert first
+	// and pay for the collision scan only if that name is already taken.
+	// Normal Upload still resolves a unique user-facing name up front.
+	createPending := func(node domain.Node) (domain.Node, error) {
+		created, err := s.Nodes.Create(ctx, node)
+		if err == nil || dedup || !errors.Is(err, domain.ErrConflict) {
+			return created, err
+		}
+		name, nameErr := s.uniqueChildName(ctx, parentID, filename)
+		if nameErr != nil {
+			return domain.Node{}, nameErr
+		}
+		filename = name
+		node.Name = name
+		return s.Nodes.Create(ctx, node)
 	}
 
 	var reader io.Reader = r
@@ -425,7 +469,7 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 			if err != io.EOF {
 				return domain.Node{}, err
 			}
-			return s.Nodes.Create(ctx, domain.Node{
+			return createPending(domain.Node{
 				ParentID: &parentID, Name: filename, Type: domain.NodeFile,
 				MimeType: mimeType, Status: domain.StatusPending,
 			})
@@ -459,7 +503,7 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 	}
 
 	pid := parentID
-	node, err := s.Nodes.Create(ctx, domain.Node{
+	node, err := createPending(domain.Node{
 		ParentID:  &pid,
 		Name:      filename,
 		Type:      domain.NodeFile,
@@ -670,13 +714,20 @@ func (s *Services) DownloadRange(ctx context.Context, fileID string, w io.Writer
 	if err != nil {
 		return domain.Node{}, err
 	}
+	return s.DownloadNodeRange(ctx, node, w, start, endInclusive)
+}
+
+// DownloadNodeRange writes bytes [start, endInclusive] of a node the caller
+// already resolved to w, avoiding a redundant metadata lookup. endInclusive < 0
+// means EOF.
+func (s *Services) DownloadNodeRange(ctx context.Context, node domain.Node, w io.Writer, start, endInclusive int64) (domain.Node, error) {
 	if node.Type != domain.NodeFile || node.Status != domain.StatusReady {
 		return domain.Node{}, domain.ErrNotFound
 	}
 	if node.Size == 0 && start == 0 && endInclusive < 0 {
 		return node, nil
 	}
-	parts, err := s.Parts.ListByFile(ctx, fileID)
+	parts, err := s.Parts.ListByFile(ctx, node.ID)
 	if err != nil {
 		return domain.Node{}, err
 	}
@@ -717,10 +768,15 @@ func (s *Services) DownloadRange(ctx context.Context, fileID string, w io.Writer
 		return node, nil
 	}
 
-	// Large files: stream this range from Telegram now; warm disk cache in background.
-	go func(n domain.Node, p []domain.FilePart) {
-		_, _ = s.ensureMediaCache(context.Background(), n, p)
-	}(node, parts)
+	// Large files: stream this range from Telegram now. A full-file read
+	// already transfers every part, so only partial reads (e.g. browser video
+	// seeking) warm the disk cache in the background; warming full files would
+	// duplicate Telegram traffic and disk writes. Background warmers are
+	// bounded so a burst of distinct large files cannot multiply that work.
+	fullFile := start == 0 && endInclusive == total-1
+	if !fullFile {
+		s.warmMediaCache(node, parts)
+	}
 
 	ranges, err := domain.MapRangeToParts(sizes, start, endInclusive)
 	if err != nil {

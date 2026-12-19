@@ -117,6 +117,29 @@ func TestLoadHonorsMaxChunkSizeEnv(t *testing.T) {
 	}
 }
 
+func TestWebDAVConfigDefaults(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("NIMBUS_WEBDAV_ENABLED", "")
+	t.Setenv("NIMBUS_WEBDAV_PORT", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WebDAVEnabled || cfg.WebDAVPort != "9092" {
+		t.Fatalf("webdav defaults = enabled:%v port:%q", cfg.WebDAVEnabled, cfg.WebDAVPort)
+	}
+
+	t.Setenv("NIMBUS_WEBDAV_ENABLED", "true")
+	t.Setenv("NIMBUS_WEBDAV_PORT", "9443")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.WebDAVEnabled || cfg.WebDAVPort != "9443" {
+		t.Fatalf("webdav overrides = enabled:%v port:%q", cfg.WebDAVEnabled, cfg.WebDAVPort)
+	}
+}
+
 func TestLoadHonors50MiBBotChunkOverride(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("CHUNK_SIZE", "20971520")

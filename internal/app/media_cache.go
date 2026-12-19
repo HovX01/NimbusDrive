@@ -16,6 +16,39 @@ import (
 // (browser video seeking) don't each re-download the same file.
 var mediaCacheGroup singleflight.Group
 
+// mediaCacheWarmSlots caps concurrent background cache fills. Each fill
+// downloads a whole file from Telegram, so unbounded warmers for distinct
+// large files would compete with foreground streaming traffic and disk I/O.
+const mediaCacheWarmMax = 2
+
+var mediaCacheWarmSlots = make(chan struct{}, mediaCacheWarmMax)
+
+// warmMediaCache starts a bounded background cache fill for a partial-range
+// read. If the cache is already warm or all warmer slots are busy, it returns
+// immediately; the foreground range still streams directly from Telegram.
+func (s *Services) warmMediaCache(node domain.Node, parts []domain.FilePart) {
+	var total int64
+	for _, p := range parts {
+		total += p.Size
+	}
+	if total <= 0 {
+		return
+	}
+	path := s.mediaCachePath(node.ID)
+	if st, err := os.Stat(path); err == nil && st.Size() == total {
+		return
+	}
+	select {
+	case mediaCacheWarmSlots <- struct{}{}:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-mediaCacheWarmSlots }()
+		_, _ = s.ensureMediaCache(context.Background(), node, parts)
+	}()
+}
+
 func (s *Services) mediaCachePath(id string) string {
 	return filepath.Join(s.DataDir, "mediacache", id)
 }
