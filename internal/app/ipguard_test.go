@@ -756,6 +756,32 @@ func TestLoginSuccessAlertSharesHourlyBudget(t *testing.T) {
 	}
 }
 
+func TestRequestURL(t *testing.T) {
+	cases := []struct {
+		name, method, target, host, xfp string
+		trust                           bool
+		want                            string
+	}{
+		{"plain", "GET", "/api/v1/files", "example.com", "", false, "GET http://example.com/api/v1/files"},
+		{"drops query", "POST", "/abc?token=secret", "abc.com", "", false, "POST http://abc.com/abc"},
+		{"forwarded ignored", "GET", "/x", "abc.com", "https", false, "GET http://abc.com/x"},
+		{"forwarded trusted", "GET", "/x", "abc.com", "https", true, "GET https://abc.com/x"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.target, nil)
+		req.Host = tc.host
+		if tc.xfp != "" {
+			req.Header.Set("X-Forwarded-Proto", tc.xfp)
+		}
+		if got := RequestURL(req, tc.trust); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	req := httptest.NewRequest("GET", "https://example.com/api", nil)
+	if got := RequestURL(req, false); got != "GET https://example.com/api" {
+		t.Errorf("tls: got %q", got)
+	}
+}
 func TestFormatLoginSuccessAlert(t *testing.T) {
 	at := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
 	text := FormatLoginSuccessAlert(LoginMethodTelegramSignIn, "203.0.113.7", domain.IPGeoInfo{}, "", at)

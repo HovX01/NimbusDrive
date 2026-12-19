@@ -511,6 +511,49 @@ func ResolveClientIP(r *http.Request, trusted []netip.Prefix) string {
 	return result.String()
 }
 
+// PeerIsTrusted reports whether remoteAddr is a trusted proxy peer. A nil
+// trusted list means defaults (same convention as ResolveClientIP).
+func PeerIsTrusted(remoteAddr string, trusted []netip.Prefix) bool {
+	addr, _, ok := remoteAddrIP(remoteAddr)
+	if !ok {
+		return false
+	}
+	if trusted == nil {
+		trusted = DefaultTrustedProxyPrefixes()
+	}
+	return isTrustedProxy(addr, trusted)
+}
+
+// RequestURL returns the absolute request URL shown in IP guard alerts:
+// "METHOD scheme://host/path" with no query string. trustForwarded allows an
+// X-Forwarded-Proto: https header to set the scheme (callers pass it only
+// when the direct peer is a trusted proxy).
+func RequestURL(r *http.Request, trustForwarded bool) string {
+	if r == nil {
+		return ""
+	}
+	scheme := "http"
+	if r.TLS != nil || (trustForwarded && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")) {
+		scheme = "https"
+	}
+	host := strings.TrimSpace(r.Host)
+	if host == "" {
+		host = "localhost"
+	}
+	path := ""
+	if r.URL != nil {
+		path = r.URL.EscapedPath()
+	}
+	if path == "" {
+		path = "/"
+	}
+	method := strings.TrimSpace(r.Method)
+	if method == "" {
+		return scheme + "://" + host + path
+	}
+	return method + " " + scheme + "://" + host + path
+}
+
 // --- evaluation ---
 
 func (g *IPGuard) staticDecision(addr netip.Addr) (domain.IPGuardDecision, bool) {

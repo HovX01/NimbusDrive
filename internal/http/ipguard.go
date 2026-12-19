@@ -133,7 +133,7 @@ func (s *Server) ipGuardMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		ip := clientIP(r)
-		path := r.Method + " " + r.URL.Path
+		path := app.RequestURL(r, forwardedHeadersTrusted(r))
 		check, err := guard.Evaluate(r.Context(), ip, path, r.UserAgent())
 		if err != nil {
 			log.Printf("ip guard: evaluate %s failed: %v", ip, err)

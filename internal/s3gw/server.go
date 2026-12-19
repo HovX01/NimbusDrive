@@ -77,7 +77,8 @@ func (s *Server) Handler() http.Handler {
 		}()
 		ip := s.clientIP(r)
 		if s.svc != nil && s.svc.IPGuard != nil && s.svc.IPGuard.Enabled() {
-			check, err := s.svc.IPGuard.Evaluate(r.Context(), ip, r.Method+" "+r.URL.Path, r.UserAgent())
+			trusted := s.svc.IPGuard.CurrentTrustedProxies()
+			check, err := s.svc.IPGuard.Evaluate(r.Context(), ip, app.RequestURL(r, app.PeerIsTrusted(r.RemoteAddr, trusted)), r.UserAgent())
 			if err != nil {
 				log.Printf("s3 ip guard: evaluate %s failed: %v", ip, err)
 			}

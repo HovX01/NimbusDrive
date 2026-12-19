@@ -152,7 +152,7 @@ func (s *Store) RecordIPSeen(ctx context.Context, entry domain.IPGuardEntry) (do
 UPDATE ip_guard_entries
 SET last_seen_at = ?, request_count = request_count + 1, last_path = ?, last_user_agent = ?, updated_at = ?
 WHERE id = ?`,
-			nowStr, truncateGuardField(entry.LastPath, 256), truncateGuardField(entry.LastUserAgent, 256), nowStr, existing.ID)
+			nowStr, truncateGuardField(entry.LastPath, 512), truncateGuardField(entry.LastUserAgent, 256), nowStr, existing.ID)
 		if err != nil {
 			return domain.IPGuardEntry{}, false, err
 		}
@@ -183,7 +183,7 @@ INSERT INTO ip_guard_entries (`+ipGuardCols+`)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.Address, string(e.Decision), e.Label,
 		e.FirstSeenAt.UTC().Format(time.RFC3339Nano), nowStr, e.RequestCount,
-		truncateGuardField(e.LastPath, 256), truncateGuardField(e.LastUserAgent, 256),
+		truncateGuardField(e.LastPath, 512), truncateGuardField(e.LastUserAgent, 256),
 		timePtrString(e.NotifiedAt),
 		nowStr, nowStr,
 		e.CountryCode, e.CountryName, e.Region, e.City, e.ASN, e.ASNOrg,

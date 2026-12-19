@@ -222,6 +222,42 @@ func TestIPGuardAppliesScope(t *testing.T) {
 	}
 }
 
+func TestNewIPAlertIncludesHost(t *testing.T) {
+	ts := newIPGuardTestServer(t, app.IPGuardMonitor, nil, nil)
+	rec := doGuardRequest(ts.handler, "GET", "/api/v1/setup/status", "203.0.113.7:1234", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	ts.waitAlerts(t, 1)
+	ts.mu.Lock()
+	text := (*ts.alerts)[0]
+	ts.mu.Unlock()
+	if !strings.Contains(text, "http://example.com/api/v1/setup/status") { // Host from httptest
+		t.Fatalf("alert missing host: %q", text)
+	}
+}
+
+func TestTrustedProxySchemeAndHostInAlert(t *testing.T) {
+	ts := newIPGuardTestServer(t, app.IPGuardMonitor, nil, nil)
+	r := httptest.NewRequest("GET", "/api/v1/setup/status", nil)
+	r.RemoteAddr = "172.18.0.5:1234" // trusted private proxy
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	r.Header.Set("X-Forwarded-Proto", "https")
+	r.Host = "myhost.example.com"
+	rec := httptest.NewRecorder()
+	ts.handler.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	ts.waitAlerts(t, 1)
+	ts.mu.Lock()
+	text := (*ts.alerts)[0]
+	ts.mu.Unlock()
+	if !strings.Contains(text, "https://myhost.example.com/api/v1/setup/status") {
+		t.Fatalf("alert missing trusted fwd host: %q", text)
+	}
+}
+
 func TestLoginSuccessAlertsTelegramWithIP(t *testing.T) {
 	ts := newIPGuardTestServer(t, app.IPGuardMonitor, nil, nil)
 	ts.svc.TG = fakeTelegramAuth{authorized: true}
