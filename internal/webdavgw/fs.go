@@ -270,12 +270,28 @@ func (fs *driveFS) openWrite(ctx context.Context, name string) (xwebdav.File, er
 		return nil, err
 	}
 
-	temp, err := os.CreateTemp(fs.tempDir, "upload-*")
+	canonical := canonicalPath(parts)
+	hint, hasHint := writeHintsFromContext(ctx)[canonical]
+
+	// Reserve disk for the PUT body before staging it, exactly like the
+	// main upload and multipart paths. Unknown length reserves all
+	// currently available space; the write limit then enforces it.
+	var writeLimit int64
+	var release func()
+	if hasHint && hint.hasSize {
+		writeLimit, release, err = app.ReserveUpload(fs.tempDir, hint.size)
+	} else {
+		writeLimit, release, err = app.ReserveUpload(fs.tempDir, -1)
+	}
 	if err != nil {
 		return nil, err
 	}
-	canonical := canonicalPath(parts)
-	hint, hasHint := writeHintsFromContext(ctx)[canonical]
+
+	temp, err := os.CreateTemp(fs.tempDir, "upload-*")
+	if err != nil {
+		release()
+		return nil, err
+	}
 	contentType := ""
 	if hasHint {
 		contentType = hint.contentType
@@ -296,6 +312,8 @@ func (fs *driveFS) openWrite(ctx context.Context, name string) (xwebdav.File, er
 		contentType: contentType,
 		temp:        temp,
 		body:        bodyStateFromContext(ctx),
+		writeLimit:  writeLimit,
+		release:     release,
 	}
 	if hasHint && hint.hasSize {
 		f.expectedSize = hint.size
@@ -937,6 +955,8 @@ type davWriteFile struct {
 	body            *bodyState
 	expectedSize    int64
 	hasExpectedSize bool
+	writeLimit      int64
+	release         func()
 	written         int64
 	writeErr        error
 	closed          bool
@@ -963,6 +983,10 @@ func (f *davWriteFile) Write(p []byte) (int, error) {
 	}
 	n, err := f.temp.Write(p)
 	f.written += int64(n)
+	if err == nil && f.writeLimit > 0 && f.written > f.writeLimit {
+		err = app.ErrUploadSpace
+		f.writeErr = err
+	}
 	if err != nil {
 		f.writeErr = err
 	}
@@ -981,6 +1005,9 @@ func (f *davWriteFile) Close() error {
 	defer func() {
 		_ = f.temp.Close()
 		_ = os.Remove(f.temp.Name())
+		if f.release != nil {
+			f.release()
+		}
 	}()
 
 	if f.writeErr != nil {

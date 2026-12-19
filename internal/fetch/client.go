@@ -1,7 +1,9 @@
 package fetch
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"time"
@@ -63,13 +65,60 @@ func newHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: 90 * time.Second,
 		Jar:     jar,
+		Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				var resolver net.Resolver
+				ips, err := resolver.LookupIP(ctx, "ip", host)
+				if err != nil {
+					return nil, err
+				}
+				if len(ips) == 0 {
+					return nil, fmt.Errorf("no addresses for host %q", host)
+				}
+				for _, ip := range ips {
+					if isBlockedIP(ip) {
+						return nil, fmt.Errorf("host %q resolves to a non-public address", host)
+					}
+				}
+				d := net.Dialer{Timeout: 30 * time.Second}
+				var lastErr error
+				for _, ip := range ips {
+					conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					if err == nil {
+						return conn, nil
+					}
+					lastErr = err
+				}
+				return nil, lastErr
+			},
+		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("too many redirects")
 			}
+			// Revalidate redirect target against SSRF guard
+			if req.URL != nil {
+				ip := net.ParseIP(req.URL.Hostname())
+				if ip != nil && isBlockedIP(ip) {
+					return fmt.Errorf("redirect to private address blocked")
+				}
+			}
 			return nil
 		},
 	}
+}
+
+func isBlockedIP(ip net.IP) bool {
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsPrivate() ||
+		ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
+	return ip.Equal(net.ParseIP("169.254.169.254"))
 }
 
 func chromeHeaders() http.Header {

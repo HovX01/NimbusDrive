@@ -1,7 +1,9 @@
 package fetch
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 )
@@ -23,6 +25,18 @@ func NormalizeURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return "", fmt.Errorf("invalid url")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("url must not contain credentials")
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil {
+		if isBlockedIP(ip) {
+			return "", fmt.Errorf("private addresses not allowed")
+		}
+	}
+	h := strings.ToLower(u.Hostname())
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "metadata.google.internal" {
+		return "", fmt.Errorf("host not allowed")
 	}
 	u = aliasURL(u)
 	u = cleanURL(u)
@@ -99,25 +113,66 @@ func DetectService(raw string) string {
 	}
 	h := strings.ToLower(u.Hostname())
 	switch {
-	case strings.Contains(h, "youtube") || h == "youtu.be":
+	case hostMatches(h, "youtube.com", "youtu.be", "youtube-nocookie.com"):
 		return "youtube"
-	case strings.Contains(h, "tiktok"):
+	case hostMatches(h, "tiktok.com"):
 		return "tiktok"
-	case strings.Contains(h, "instagram"):
+	case hostMatches(h, "instagram.com"):
 		return "instagram"
-	case strings.Contains(h, "twitter") || h == "x.com" || strings.HasSuffix(h, ".x.com"):
+	case hostMatches(h, "twitter.com", "x.com"):
 		return "twitter"
-	case strings.Contains(h, "reddit"):
+	case hostMatches(h, "reddit.com", "redd.it"):
 		return "reddit"
-	case strings.Contains(h, "vimeo"):
+	case hostMatches(h, "vimeo.com"):
 		return "vimeo"
-	case strings.Contains(h, "soundcloud"):
+	case hostMatches(h, "soundcloud.com"):
 		return "soundcloud"
-	case strings.Contains(h, "facebook") || h == "fb.watch" || strings.HasSuffix(h, ".facebook.com"):
+	case hostMatches(h, "facebook.com", "fb.watch", "fb.com"):
 		return "facebook"
-	case strings.Contains(h, "twitch"):
+	case hostMatches(h, "twitch.tv"):
 		return "twitch"
 	default:
 		return "web"
 	}
+}
+
+// validatePublicHost resolves a fetch URL's host and rejects non-public
+// targets before the URL is handed to native extractors, yt-dlp or a sidecar.
+func validatePublicHost(ctx context.Context, u *url.URL) error {
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("invalid url")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isBlockedIP(ip) {
+			return fmt.Errorf("private addresses not allowed")
+		}
+		return nil
+	}
+	h := strings.ToLower(host)
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "metadata.google.internal" {
+		return fmt.Errorf("host not allowed")
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if err != nil {
+		return fmt.Errorf("cannot resolve host %q", host)
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return fmt.Errorf("host %q resolves to a non-public address", host)
+		}
+	}
+	return nil
+}
+
+// hostMatches reports whether host is exactly one of domains or a subdomain
+// of one. Substring matching would classify attacker.facebook.example as
+// Facebook and leak provider credentials to it.
+func hostMatches(host string, domains ...string) bool {
+	for _, d := range domains {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
 }

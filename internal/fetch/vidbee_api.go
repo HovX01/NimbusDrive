@@ -250,8 +250,19 @@ func vidbeeTaskPath(task map[string]any, dlRoot string) (string, error) {
 	if dir != "" {
 		candidates = append(candidates, dir)
 	}
+	root, err := filepath.Abs(filepath.Clean(dlRoot))
+	if err != nil {
+		return "", Err{Code: CodeFetchFail, Message: "invalid vidbee download dir"}
+	}
 	for _, p := range candidates {
-		p = filepath.Clean(p)
+		p, err = filepath.Abs(filepath.Clean(p))
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
 		st, err := os.Stat(p)
 		if err == nil && !st.IsDir() && st.Size() > 1000 {
 			return p, nil

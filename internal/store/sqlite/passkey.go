@@ -191,8 +191,15 @@ ON CONFLICT(telegram_id) DO UPDATE SET secret_enc = excluded.secret_enc, created
 }
 
 func (s *Store) SetTOTPLastStep(ctx context.Context, telegramID int64, step int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE totp_factors SET last_step = ? WHERE telegram_id = ?`, step, telegramID)
-	return err
+	res, err := s.db.ExecContext(ctx, `UPDATE totp_factors SET last_step = ? WHERE telegram_id = ? AND last_step < ?`, step, telegramID, step)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return domain.ErrConflict
+	}
+	return nil
 }
 
 func (s *Store) DeleteTOTP(ctx context.Context, telegramID int64) error {

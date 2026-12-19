@@ -238,9 +238,16 @@ func canonicalHeaderValue(r *http.Request, name string) string {
 	return strings.Join(values, ",")
 }
 
+// maxS3SpoolBytes bounds unauthenticated request-body spooling before the
+// signature is verified and read-only credentials are checked.
+const maxS3SpoolBytes int64 = 5 << 30
+
 func hashRequestBody(r *http.Request) (string, error) {
 	if r.Body == nil || r.Body == http.NoBody {
 		return hex.EncodeToString(sha256Sum(nil)), nil
+	}
+	if r.ContentLength > maxS3SpoolBytes {
+		return "", errMalformedAuth
 	}
 	// ponytail: missing-hash clients spool to disk; send x-amz-content-sha256 for streaming uploads.
 	f, err := os.CreateTemp("", "nimbus-s3-body-*")
@@ -249,8 +256,11 @@ func hashRequestBody(r *http.Request) (string, error) {
 	}
 	defer os.Remove(f.Name())
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), r.Body)
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(r.Body, maxS3SpoolBytes+1))
 	r.Body.Close()
+	if err == nil && n > maxS3SpoolBytes {
+		err = errMalformedAuth
+	}
 	if err == nil {
 		_, err = f.Seek(0, io.SeekStart)
 	}

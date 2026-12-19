@@ -50,7 +50,9 @@ func (s *Services) warmMediaCache(node domain.Node, parts []domain.FilePart) {
 }
 
 func (s *Services) mediaCachePath(id string) string {
-	return filepath.Join(s.DataDir, "mediacache", id)
+	// Defense in depth: node IDs must be one path segment. Base() keeps a
+	// malicious imported ID from escaping DataDir/mediacache.
+	return filepath.Join(s.DataDir, "mediacache", filepath.Base(id))
 }
 
 func (s *Services) removeMediaCache(id string) {

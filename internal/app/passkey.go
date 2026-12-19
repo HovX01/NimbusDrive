@@ -355,5 +355,5 @@ func (s *Services) FinishPasskeyLogin(ctx context.Context, rp WebAuthnRP, challe
 		return "", fmt.Errorf("%w: passkey sign-in failed", domain.ErrUnauthorized)
 	}
 	_ = s.Passkeys.UpdatePasskeyAfterLogin(ctx, matchedRec.CredentialID, cred.Authenticator.SignCount, cred.Flags.BackupState, time.Now().UTC())
-	return s.MintUnlockToken(matchedRec.TelegramID)
+	return s.MintUnlockToken(matchedRec.TelegramID, "pk:"+matchedRec.CredentialID)
 }

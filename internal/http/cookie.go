@@ -84,6 +84,19 @@ func (s *Server) setGateCookie(w http.ResponseWriter, r *http.Request, value str
 	})
 }
 
+func clearGateCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     gateCookieName,
+		Value:    "",
+		Path:     "/api",
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0).UTC(),
+		HttpOnly: true,
+		Secure:   requestIsHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 func gateCookieValue(r *http.Request) string {
 	c, err := r.Cookie(gateCookieName)
 	if err != nil {

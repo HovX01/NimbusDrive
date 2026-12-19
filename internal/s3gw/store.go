@@ -98,6 +98,9 @@ func namespaceParentID(ctx context.Context, svc *app.Services, cred Credential, 
 // namespace. Two credentials can therefore own buckets with the same name;
 // each resolves to a different folder.
 func bucketNodeIn(ctx context.Context, svc *app.Services, cred Credential, bucket string) (domain.Node, error) {
+	if cred.isPrimary() && strings.HasPrefix(bucket, containerFolderPrefix) {
+		return domain.Node{}, domain.ErrNotFound
+	}
 	parentID, err := namespaceParentID(ctx, svc, cred, false)
 	if err != nil {
 		return domain.Node{}, err

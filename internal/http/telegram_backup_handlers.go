@@ -9,17 +9,18 @@ import (
 )
 
 func (s *Server) localTelegramBackup(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackBackupRequest(r) && !secureEqual(s.svc.BackupSecret, r.Header.Get("X-Nimbus-Backup")) {
+	if !secureEqual(s.svc.BackupSecret, r.Header.Get("X-Nimbus-Backup")) {
 		writeErr(w, domain.ErrUnauthorized)
 		return
 	}
 	s.startTelegramBackup(w, r)
 }
 
-// isLoopbackBackupRequest accepts a direct localhost call from `nimbus backup`.
-// Proxied requests carry forwarding headers and must present the backup secret.
+// isLoopbackBackupRequest reports whether the request reached us directly from
+// loopback without any proxy forwarding header. Kept for local callers; the
+// HTTP handlers always require the backup secret regardless of loopback.
 func isLoopbackBackupRequest(r *http.Request) bool {
-	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-IP") != "" {
+	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-IP") != "" || r.Header.Get("CF-Connecting-IP") != "" {
 		return false
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

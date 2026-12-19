@@ -226,6 +226,10 @@ func TestLoginSuccessAlertsTelegramWithIP(t *testing.T) {
 	ts := newIPGuardTestServer(t, app.IPGuardMonitor, nil, nil)
 	ts.svc.TG = fakeTelegramAuth{authorized: true}
 
+	session, err := ts.svc.IssueSessionToken(domain.UserProfile{TelegramID: 42, Username: "vault"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	doLogin := func(method, path, remoteAddr, body string) *httptest.ResponseRecorder {
 		var reader io.Reader
 		if body != "" {
@@ -234,6 +238,11 @@ func TestLoginSuccessAlertsTelegramWithIP(t *testing.T) {
 		r := httptest.NewRequest(method, path, reader)
 		r.RemoteAddr = remoteAddr
 		r.Header.Set("User-Agent", "login-test-agent")
+		if strings.HasSuffix(path, "/auth/resume") {
+			// Public mode still requires an existing gate/session
+			// credential for resume.
+			r.Header.Set("Authorization", "Bearer "+session)
+		}
 		if body != "" {
 			r.Header.Set("Content-Type", "application/json")
 		}

@@ -32,18 +32,9 @@ func webAuthnContext(r *http.Request) app.WebAuthnRP {
 	if r.TLS != nil || (forwardedHeadersTrusted(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
+	// Allowed origins are derived only from the server's own scheme/host;
+	// never echo an arbitrary request Origin header into RPOrigins.
 	origins := []string{scheme + "://" + r.Host}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && origin != "null" {
-		found := false
-		for _, o := range origins {
-			if o == origin {
-				found = true
-			}
-		}
-		if !found {
-			origins = append(origins, origin)
-		}
-	}
 	return app.WebAuthnRP{ID: host, Origins: origins}
 }
 

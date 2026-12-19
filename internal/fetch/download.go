@@ -14,6 +14,9 @@ import (
 // ProgressFunc reports download progress 0–100.
 type ProgressFunc func(pct float64, msg string)
 
+// Cap the amount of data a fetch can pull into local storage.
+const maxFetchedMediaBytes int64 = 2 << 30
+
 // DownloadToFile GETs media.URL with headers into destDir, returning the file path.
 // When media.LocalPath is set (VidBee sidecar), the file is copied instead.
 // For multi-item Media, prefer DownloadAllToFiles.
@@ -99,13 +102,17 @@ func downloadItem(ctx context.Context, item MediaItem, destDir string, onProgres
 		req.Header.Set("User-Agent", ChromeUA)
 	}
 
-	res, err := http.DefaultClient.Do(req)
+	client := newHTTPClient()
+	res, err := client.Do(req)
 	if err != nil {
 		return "", Err{Code: CodeFetchFail, Message: err.Error()}
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 400 {
 		return "", Err{Code: CodeFetchFail, Message: fmt.Sprintf("cdn http %d", res.StatusCode)}
+	}
+	if res.ContentLength > maxFetchedMediaBytes {
+		return "", Err{Code: CodeFetchFail, Message: "media file too large"}
 	}
 
 	// Prefer Content-Type when Cobalt/CDN labels Live Photo motion as a still (.jpg).
@@ -136,6 +143,11 @@ func downloadItem(ctx context.Context, item MediaItem, destDir string, onProgres
 				return "", werr
 			}
 			written += int64(n)
+			if written > maxFetchedMediaBytes {
+				_ = f.Close()
+				_ = os.Remove(dest)
+				return "", Err{Code: CodeFetchFail, Message: "media file too large"}
+			}
 			if onProgress != nil && total > 0 {
 				pct := float64(written) / float64(total) * 100
 				onProgress(pct, fmt.Sprintf("Downloading… %.0f%%", pct))

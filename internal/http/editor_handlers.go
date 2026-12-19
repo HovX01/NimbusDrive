@@ -133,9 +133,13 @@ func (s *Server) getKeyframes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) importCaptions(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	if err := r.ParseMultipartForm(2 << 20); err != nil {
 		writeErr(w, domain.ErrValidation)
 		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
 	}
 	file, _, err := r.FormFile("file")
 	if err != nil {

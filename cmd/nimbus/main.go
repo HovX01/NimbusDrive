@@ -219,6 +219,9 @@ func main() {
 		Addr:              ":" + cfg.Port,
 		Handler:           httpserver.New(svc, cfg.CORSOrigins, cfg.AccessSecret, cfg.APIKey, cfg.Public, cfg.WebDir, cfg.S3Port, cfg.TrustedProxies).Router(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Minute,
+		WriteTimeout:      2 * time.Hour, // long media downloads; still bounded
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	var s3srv *http.Server
@@ -231,6 +234,9 @@ func main() {
 			Addr:              ":" + cfg.S3Port,
 			Handler:           s3gw.New(svc, s3cfg, cfg.DataDir).Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Minute,
+			WriteTimeout:      2 * time.Hour,
+			IdleTimeout:       2 * time.Minute,
 		}
 		go func() {
 			log.Printf("s3 gateway listening on http://localhost:%s (region %s, access key %s)", cfg.S3Port, s3cfg.Region, s3cfg.AccessKey)
@@ -252,6 +258,9 @@ func main() {
 			Addr:              ":" + cfg.WebDAVPort,
 			Handler:           dav.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Minute,
+			WriteTimeout:      2 * time.Hour,
+			IdleTimeout:       2 * time.Minute,
 		}
 		go func() {
 			log.Printf("webdav gateway listening on http://localhost:%s (basic auth access key %s)", cfg.WebDAVPort, s3cfg.AccessKey)

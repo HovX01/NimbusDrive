@@ -23,6 +23,11 @@ func Resolve(ctx context.Context, raw string, opt Options) (Media, error) {
 	if err != nil {
 		return Media{}, Err{Code: CodeLinkInvalid, Message: "invalid url"}
 	}
+	// Sidecars/yt-dlp fetch the URL themselves, so a dial-time guard in this
+	// process cannot protect them: resolve here and reject private targets.
+	if err := validatePublicHost(ctx, u); err != nil {
+		return Media{}, Err{Code: CodeLinkInvalid, Message: err.Error()}
+	}
 
 	var m Media
 	switch service {

@@ -96,6 +96,9 @@ type tokenClaims struct {
 	// tokens minted by passkey/TOTP login ("unlock"). Unlock tokens satisfy
 	// only the X-Nimbus-Access gate; they are not API sessions.
 	Purpose string `json:"pur,omitempty"`
+	// Factor binds an unlock token to the specific passkey/TOTP factor that
+	// minted it, so disabling/deleting/replacing that factor invalidates it.
+	Factor string `json:"fac,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -236,6 +239,16 @@ func (s *Services) ParseToken(token string) (tokenClaims, error) {
 // no-op for unparsable, purpose-tagged (unlock), or already-expired tokens.
 // The signature is verified first so nobody can revoke arbitrary jtis.
 func (s *Services) RevokeToken(token string) {
+	s.revokeToken(token, false)
+}
+
+// RevokeGateToken also revokes purpose-tagged unlock tokens, for logout of
+// the gate cookie.
+func (s *Services) RevokeGateToken(token string) {
+	s.revokeToken(token, true)
+}
+
+func (s *Services) revokeToken(token string, allowUnlock bool) {
 	if token == "" || len(s.JWTSecret) == 0 {
 		return
 	}
@@ -249,7 +262,10 @@ func (s *Services) RevokeToken(token string) {
 		return
 	}
 	claims, ok := parsed.Claims.(*tokenClaims)
-	if !ok || claims.Purpose != "" || claims.ID == "" || claims.ExpiresAt == nil {
+	if !ok || claims.ID == "" || claims.ExpiresAt == nil {
+		return
+	}
+	if claims.Purpose != "" && !allowUnlock {
 		return
 	}
 	s.tokenMu.Lock()
@@ -305,11 +321,16 @@ func (s *Services) UnlockTTL() time.Duration {
 // MintUnlockToken issues a short-lived token that satisfies only the
 // X-Nimbus-Access gate (delivered to the browser as an HttpOnly gate
 // cookie after a passkey or TOTP login). It is not an API session.
-func (s *Services) MintUnlockToken(telegramID int64) (string, error) {
+func (s *Services) MintUnlockToken(telegramID int64, factor ...string) (string, error) {
 	ttl := s.UnlockTTL()
+	factorID := ""
+	if len(factor) > 0 {
+		factorID = factor[0]
+	}
 	claims := tokenClaims{
 		TelegramID: telegramID,
 		Purpose:    tokenPurposeUnlock,
+		Factor:     factorID,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        uuid.NewString(),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
@@ -321,8 +342,9 @@ func (s *Services) MintUnlockToken(telegramID int64) (string, error) {
 	return t.SignedString(s.JWTSecret)
 }
 
-// IsUnlockToken reports whether token is a valid unlock (gate-bypass) token.
-func (s *Services) IsUnlockToken(token string) bool {
+// IsUnlockToken reports whether token is a valid unlock (gate-bypass) token
+// backed by a factor that still exists unchanged.
+func (s *Services) IsUnlockToken(token string, ctxOpt ...context.Context) bool {
 	if token == "" || len(s.JWTSecret) == 0 {
 		return false
 	}
@@ -339,7 +361,44 @@ func (s *Services) IsUnlockToken(token string) bool {
 		return false
 	}
 	claims, ok := parsed.Claims.(*tokenClaims)
-	return ok && claims.Purpose == tokenPurposeUnlock
+	if !ok || claims.Purpose != tokenPurposeUnlock {
+		return false
+	}
+	var ctx context.Context
+	if len(ctxOpt) > 0 {
+		ctx = ctxOpt[0]
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if claims.Factor == "" {
+		// Backward-compatible no-factor token: only accepted when this
+		// service has no factor repositories at all (unit-test setups).
+		return s.TOTP == nil && s.Passkeys == nil
+	}
+	switch {
+	case strings.HasPrefix(claims.Factor, "totp:"):
+		if s.TOTP == nil {
+			return false
+		}
+		cfg, err := s.TOTP.GetTOTP(ctx, claims.TelegramID)
+		if err != nil {
+			return false
+		}
+		return "totp:"+cfg.CreatedAt.UTC().Format(time.RFC3339Nano) == claims.Factor
+	case strings.HasPrefix(claims.Factor, "pk:"):
+		if s.Passkeys == nil {
+			return false
+		}
+		credID := strings.TrimPrefix(claims.Factor, "pk:")
+		if credID == "" {
+			return false
+		}
+		_, err := s.Passkeys.GetPasskey(ctx, credID)
+		return err == nil
+	default:
+		return false
+	}
 }
 
 func (s *Services) List(ctx context.Context, parentID string) ([]domain.Node, error) {

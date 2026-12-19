@@ -783,7 +783,9 @@ func textFilters(timeline TimelineData, input, output string) string {
 }
 
 func escapeDrawtext(s string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, `'`, `\'`, `:`, `\:`, `%`, `\%`, "\n", `\n`, "\r", "")
+	// Inside a single-quoted filtergraph value a backslash does not escape
+	// the closing quote; close, escape the quote, and reopen instead.
+	replacer := strings.NewReplacer(`\`, `\\`, `'`, `'\''`, `:`, `\:`, `%`, `\%`, "\n", `\n`, "\r", "")
 	return replacer.Replace(s)
 }
 
@@ -793,10 +795,17 @@ func safeFFmpegColor(color, fallback string) string {
 		return fallback
 	}
 	if strings.HasPrefix(color, "#") && (len(color) == 7 || len(color) == 9) {
+		for _, r := range color[1:] {
+			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+				return fallback
+			}
+		}
 		return "0x" + color[1:]
 	}
-	if strings.ContainsAny(color, "';[]()") {
-		return fallback
+	for _, r := range color {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '@' || r == '.') {
+			return fallback
+		}
 	}
 	return color
 }
@@ -907,7 +916,7 @@ func (s *Services) EnsureEditorProxy(ctx context.Context, nodeID string) (string
 	if err := os.MkdirAll(proxyDir, 0o700); err != nil {
 		return "", err
 	}
-	proxyPath := filepath.Join(proxyDir, node.ID+".mp4")
+	proxyPath := filepath.Join(proxyDir, filepath.Base(node.ID)+".mp4")
 	if st, err := os.Stat(proxyPath); err == nil && st.Size() > 0 {
 		return proxyPath, nil
 	}
@@ -928,7 +937,7 @@ func (s *Services) ProxyStatus(ctx context.Context, nodeID string) (ProxyStatus,
 	if err != nil {
 		return ProxyStatus{}, err
 	}
-	proxyPath := filepath.Join(s.DataDir, "editor-proxy", node.ID+".mp4")
+	proxyPath := filepath.Join(s.DataDir, "editor-proxy", filepath.Base(node.ID)+".mp4")
 	if st, err := os.Stat(proxyPath); err == nil && st.Size() > 0 {
 		return ProxyStatus{Status: "ready", Message: "Proxy ready"}, nil
 	}

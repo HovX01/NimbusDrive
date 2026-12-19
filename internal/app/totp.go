@@ -45,6 +45,7 @@ const (
 	totpMaxFailures = 5
 	totpLockout     = 10 * time.Minute
 	totpAttemptWin  = 10 * time.Minute
+	totpAttemptCap  = 10000
 )
 
 // hotpCode computes an RFC 4226 HOTP value.
@@ -133,6 +134,9 @@ func (s *Services) BeginTOTPEnrollment(ctx context.Context, profile domain.UserP
 	if s.TOTP == nil {
 		return "", "", "", domain.ErrNotConfigured
 	}
+	if s.TOTPEnabledFor(ctx, profile.TelegramID) {
+		return "", "", "", fmt.Errorf("%w: authenticator already enabled — disable it first", domain.ErrConflict)
+	}
 	secret := make([]byte, totpSecretSize)
 	if _, err := rand.Read(secret); err != nil {
 		return "", "", "", err
@@ -170,6 +174,9 @@ func (s *Services) BeginTOTPEnrollment(ctx context.Context, profile domain.UserP
 func (s *Services) ConfirmTOTPEnrollment(ctx context.Context, profile domain.UserProfile, challengeID, code string) error {
 	if s.TOTP == nil {
 		return domain.ErrNotConfigured
+	}
+	if s.TOTPEnabledFor(ctx, profile.TelegramID) {
+		return fmt.Errorf("%w: authenticator already enabled — disable it first", domain.ErrConflict)
 	}
 	s.passkeyMu.Lock()
 	pending, ok := s.totpPending[challengeID]
@@ -237,7 +244,25 @@ func (s *Services) totpLocked(ip string) bool {
 	s.passkeyMu.Lock()
 	defer s.passkeyMu.Unlock()
 	st := s.totpAttempts[ip]
-	return st != nil && time.Now().Before(st.lockedUntil)
+	if st == nil {
+		return false
+	}
+	now := time.Now()
+	if !now.Before(st.lockedUntil) && now.Sub(st.windowStart) > totpAttemptWin {
+		delete(s.totpAttempts, ip)
+		return false
+	}
+	return now.Before(st.lockedUntil)
+}
+
+// totpPruneLocked drops expired attempt entries so an attacker rotating
+// source IPs cannot grow the map without bound.
+func (s *Services) totpPruneLocked(now time.Time) {
+	for ip, st := range s.totpAttempts {
+		if st == nil || (now.Sub(st.windowStart) > totpAttemptWin && !now.Before(st.lockedUntil)) {
+			delete(s.totpAttempts, ip)
+		}
+	}
 }
 
 func (s *Services) totpRecordFailure(ip string) {
@@ -248,6 +273,12 @@ func (s *Services) totpRecordFailure(ip string) {
 	}
 	now := time.Now()
 	st := s.totpAttempts[ip]
+	if st == nil && len(s.totpAttempts) >= totpAttemptCap {
+		s.totpPruneLocked(now)
+		if len(s.totpAttempts) >= totpAttemptCap {
+			return
+		}
+	}
 	if st == nil || now.Sub(st.windowStart) > totpAttemptWin {
 		st = &totpAttemptState{windowStart: now}
 		s.totpAttempts[ip] = st
@@ -298,10 +329,13 @@ func (s *Services) VerifyTOTPUnlock(ctx context.Context, code, clientIP string) 
 		return fail(fmt.Errorf("%w: invalid authenticator code", domain.ErrUnauthorized))
 	}
 	if err := s.TOTP.SetTOTPLastStep(ctx, cfg.TelegramID, step); err != nil {
+		if errors.Is(err, domain.ErrConflict) {
+			return fail(fmt.Errorf("%w: invalid authenticator code", domain.ErrUnauthorized))
+		}
 		return "", err
 	}
 	if clientIP != "" {
 		s.totpResetAttempts(clientIP)
 	}
-	return s.MintUnlockToken(cfg.TelegramID)
+	return s.MintUnlockToken(cfg.TelegramID, "totp:"+cfg.CreatedAt.UTC().Format(time.RFC3339Nano))
 }

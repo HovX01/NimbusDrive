@@ -88,6 +88,7 @@ type IPGuard struct {
 	envProxies     []string // normalized env list (empty = defaults)
 	trustedFromUI  bool
 	cache          map[string]ipGuardCacheEntry
+	cacheGen       uint64
 	alertTimes     []time.Time
 	alertAttempts  map[string]time.Time
 	loginAlerts    map[string]time.Time // last login-success alert per IP
@@ -567,28 +568,36 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 		check.Reason = "no ip guard repository"
 		return check, fmt.Errorf("ip guard repository is nil")
 	}
-	entries, err := g.Repo.ListIPGuardEntries(ctx)
-	if err != nil {
-		check.Allowed = mode != IPGuardEnforce
-		check.Pending = !check.Allowed
-		check.Reason = "lookup failed"
-		return check, err
-	}
-	// Exact entry wins; otherwise the longest-prefix CIDR entry covers it.
+	g.cacheMu.RLock()
+	policyGen := g.cacheGen
+	g.cacheMu.RUnlock()
+
+	// Exact lookup first: the general list is capped (pending-first), so a
+	// blocked row could be truncated out of it. Never decide policy from a
+	// truncated list when the exact address is known.
 	var exact *domain.IPGuardEntry
+	if e, lookupErr := g.Repo.GetIPGuardByAddress(ctx, addr.String()); lookupErr == nil {
+		entry := e
+		exact = &entry
+	}
 	var cover *domain.IPGuardEntry
-	bestBits := -1
-	for i := range entries {
-		e := &entries[i]
-		if e.Address == addr.String() {
-			entry := entries[i]
-			exact = &entry
-			break
+	if exact == nil {
+		entries, listErr := g.Repo.ListIPGuardEntries(ctx)
+		if listErr != nil {
+			check.Allowed = mode != IPGuardEnforce
+			check.Pending = !check.Allowed
+			check.Reason = "lookup failed"
+			return check, listErr
 		}
-		if prefix, err := domain.IPPrefix(e.Address); err == nil && prefix.Contains(addr) && prefix.Bits() > bestBits {
-			bestBits = prefix.Bits()
-			entry := entries[i]
-			cover = &entry
+		// Longest-prefix CIDR entry covers the address.
+		bestBits := -1
+		for i := range entries {
+			e := &entries[i]
+			if prefix, err := domain.IPPrefix(e.Address); err == nil && prefix.Contains(addr) && prefix.Bits() > bestBits {
+				bestBits = prefix.Bits()
+				entry := *e
+				cover = &entry
+			}
 		}
 	}
 	matched := exact
@@ -617,7 +626,7 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 		check.Entry = matched
 		check.Known = true
 		applyDecision(&check, matched.Decision, mode)
-		g.storeCache(addr.String(), check, now)
+		g.storeCacheIf(addr.String(), check, now, policyGen)
 		if matched.Decision == domain.IPGuardPending && matched.NotifiedAt == nil {
 			g.maybeNotify(*matched)
 		}
@@ -640,9 +649,13 @@ func (g *IPGuard) Evaluate(ctx context.Context, ipStr, path, userAgent string) (
 	}
 	check.Entry = &recorded
 	check.Known = !created
-	applyDecision(&check, domain.IPGuardPending, mode)
-	g.storeCache(addr.String(), check, now)
-	if recorded.NotifiedAt == nil {
+	decision := recorded.Decision
+	if created || decision == "" {
+		decision = domain.IPGuardPending
+	}
+	applyDecision(&check, decision, mode)
+	g.storeCacheIf(addr.String(), check, now, policyGen)
+	if decision == domain.IPGuardPending && recorded.NotifiedAt == nil {
 		g.maybeNotify(recorded)
 	}
 	return check, nil
@@ -709,7 +722,7 @@ func (g *IPGuard) cached(ip string, now time.Time) (ipGuardCacheEntry, bool) {
 	return entry, true
 }
 
-func (g *IPGuard) storeCache(ip string, check IPCheck, now time.Time) {
+func (g *IPGuard) storeCacheIf(ip string, check IPCheck, now time.Time, expectedGen uint64) {
 	decision := domain.IPGuardPending
 	if check.Blocked {
 		decision = domain.IPGuardBlock
@@ -719,6 +732,11 @@ func (g *IPGuard) storeCache(ip string, check IPCheck, now time.Time) {
 	g.cacheMu.Lock()
 	if g.cache == nil {
 		g.cache = map[string]ipGuardCacheEntry{}
+	}
+	if g.cacheGen != expectedGen {
+		// Policy changed while we were evaluating; discard this verdict.
+		g.cacheMu.Unlock()
+		return
 	}
 	g.cache[ip] = ipGuardCacheEntry{
 		decision: decision, blocked: check.Blocked, pending: check.Pending, allowed: check.Allowed,
@@ -741,6 +759,7 @@ func (g *IPGuard) Invalidate() {
 	}
 	g.cacheMu.Lock()
 	g.cache = map[string]ipGuardCacheEntry{}
+	g.cacheGen++
 	g.cacheMu.Unlock()
 	g.outcomeMu.Lock()
 	g.outcomes = map[string]ipOutcomeState{}
@@ -948,6 +967,12 @@ func (g *IPGuard) maybeNotify(entry domain.IPGuardEntry) {
 		defer cancel()
 		if err := g.Notify(ctx, text); err != nil {
 			log.Printf("ip guard: telegram alert for %s failed: %v", entry.Address, err)
+			// Do not suppress the retry for an hour after a failed send.
+			g.mu.Lock()
+			if t, ok := g.alertAttempts[entry.Address]; ok && t.Equal(now) {
+				delete(g.alertAttempts, entry.Address)
+			}
+			g.mu.Unlock()
 			return
 		}
 		if g.Repo != nil {
@@ -983,6 +1008,15 @@ func (g *IPGuard) Wait() {
 // alert timestamps are correct even without system tzdata.
 var phnomPenhZone = time.FixedZone("ICT", 7*60*60)
 
+// truncateRunes returns s with at most max runes, preserving rune boundaries.
+func truncateRunes(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max])
+}
+
 // FormatPhnomPenhTime formats t in Asia/Phnom_Penh time for alert messages.
 func FormatPhnomPenhTime(t time.Time) string {
 	return t.In(phnomPenhZone).Format("2006-01-02 15:04:05 MST (UTC+7)")
@@ -1001,10 +1035,12 @@ func FormatIPGuardAlert(entry domain.IPGuardEntry, mode IPGuardMode) string {
 		fmt.Fprintf(&b, "First seen: %s\n", FormatPhnomPenhTime(entry.FirstSeenAt))
 	}
 	if entry.LastPath != "" {
-		fmt.Fprintf(&b, "Path: %s\n", entry.LastPath)
+		trunc := truncateRunes(entry.LastPath, 512)
+		fmt.Fprintf(&b, "Path: %s\n", trunc)
 	}
 	if entry.LastUserAgent != "" {
-		fmt.Fprintf(&b, "User-Agent: %s\n", entry.LastUserAgent)
+		trunc := truncateRunes(entry.LastUserAgent, 256)
+		fmt.Fprintf(&b, "User-Agent: %s\n", trunc)
 	}
 	fmt.Fprintf(&b, "Requests so far: %d\n", entry.RequestCount)
 	if loc := FormatGeoLocation(entry.Geo()); loc != "" {

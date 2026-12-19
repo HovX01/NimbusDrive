@@ -21,7 +21,7 @@ import (
 const thumbMax = 480
 
 func (s *Services) thumbPath(id string) string {
-	return filepath.Join(s.DataDir, "thumbs", id+".jpg")
+	return filepath.Join(s.DataDir, "thumbs", filepath.Base(id)+".jpg")
 }
 
 func (s *Services) removeThumb(id string) {
@@ -56,6 +56,12 @@ func (s *Services) ensureImageThumb(ctx context.Context, id, path string) error 
 	var raw bytes.Buffer
 	if _, err := s.Download(ctx, id, &raw); err != nil {
 		return err
+	}
+	// Reject header-declared dimensions before Decode allocates pixel
+	// buffers: a tiny WebP can declare gigapixel dimensions.
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw.Bytes()))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 40_000_000 {
+		return fmt.Errorf("%w: image dimensions too large", domain.ErrValidation)
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw.Bytes()))
 	if err != nil {

@@ -47,7 +47,10 @@ func resolveFacebook(ctx context.Context, u *url.URL, opt Options) (Media, error
 	req.Header = chromeHeaders()
 	req.Header.Set("Sec-Fetch-Mode", "navigate")
 	req.Header.Set("Sec-Fetch-Site", "none")
-	if opt.AuthToken != "" {
+	// Only send the connected-account bearer token to an exact Facebook
+	// origin over https. The page URL (or fb.watch redirect target) is
+	// attacker-influenced, and a substring host check would leak it.
+	if opt.AuthToken != "" && req.URL.Scheme == "https" && hostMatches(strings.ToLower(req.URL.Hostname()), "facebook.com", "fb.com", "fb.watch") {
 		req.Header.Set("Authorization", "Bearer "+opt.AuthToken)
 	}
 
@@ -73,10 +76,11 @@ func resolveFacebook(ctx context.Context, u *url.URL, opt Options) (Media, error
 	if parts := pathParts(mustURL(page)); len(parts) > 0 {
 		name = "facebook_" + parts[len(parts)-1] + ".mp4"
 	}
+	// Never forward the provider token to the page-derived media CDN URL.
 	return Media{
 		URL:      mediaURL,
 		Filename: name,
-		Headers:  bearerHeaders(opt.AuthToken),
+		Headers:  map[string]string{"User-Agent": ChromeUA},
 	}, nil
 }
 

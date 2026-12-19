@@ -27,6 +27,9 @@ func newAWSChunkReader(r io.Reader) *awsChunkReader {
 
 var _ io.Reader = (*awsChunkReader)(nil)
 
+// Cap per-chunk allocation so a caller-chosen chunk size cannot OOM the server.
+const maxAWSChunkBytes int64 = 64 << 20
+
 func (c *awsChunkReader) Read(p []byte) (int, error) {
 	if c.eof {
 		return 0, io.EOF
@@ -59,6 +62,9 @@ func (c *awsChunkReader) nextChunk() error {
 		_, _ = c.r.Discard(2)
 		c.eof = true
 		return nil
+	}
+	if size < 0 || size > maxAWSChunkBytes {
+		return fmt.Errorf("aws-chunked: chunk size %d exceeds limit", size)
 	}
 	chunk := make([]byte, size)
 	if _, err := io.ReadFull(c.r, chunk); err != nil {

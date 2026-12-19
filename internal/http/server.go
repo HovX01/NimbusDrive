@@ -291,6 +291,13 @@ func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setupTelegram(w http.ResponseWriter, r *http.Request) {
+	if configured, _, err := s.svc.SetupStatus(r.Context()); err != nil {
+		writeErr(w, err)
+		return
+	} else if configured {
+		writeErr(w, fmt.Errorf("%w: telegram is already configured", domain.ErrConflict))
+		return
+	}
 	var body struct {
 		APIID   int    `json:"api_id"`
 		APIHash string `json:"api_hash"`
@@ -359,6 +366,13 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
+	// In public mode the access gate is disabled, but resume must still
+	// require a prior gate/session credential instead of minting a full
+	// session from the server's stored Telegram session for anyone.
+	if !s.requireAccessKey && !s.gateSatisfied(r) {
+		writeErr(w, domain.ErrUnauthorized)
+		return
+	}
 	profile, token, err := s.svc.ResumeSession(r.Context())
 	if err != nil {
 		writeErr(w, err)
@@ -377,7 +391,7 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
 func (s *Server) accessCheck(w http.ResponseWriter, r *http.Request) {
 	if presented := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); secureEqual(s.accessSecret, presented) {
 		s.setGateCookie(w, r, presented, 365*24*time.Hour)
-	} else if s.svc.IsUnlockToken(presented) {
+	} else if s.svc.IsUnlockToken(presented, r.Context()) {
 		// One-time migration of a legacy localStorage unlock token.
 		s.setGateCookie(w, r, presented, s.svc.UnlockTTL())
 	}
@@ -412,8 +426,12 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	// (the gate cookie is kept: like the old localStorage access key, it
 	// only remembers *gate* access for the next sign-in).
 	clearSessionCookie(w, r)
+	clearGateCookie(w, r)
 	if tok, _ := bearerTokenFrom(r); tok != "" {
 		s.svc.RevokeToken(tok)
+	}
+	if gate := gateCookieValue(r); gate != "" {
+		s.svc.RevokeGateToken(gate)
 	}
 	if err := s.svc.Logout(r.Context()); err != nil {
 		writeErr(w, err)
@@ -1021,15 +1039,23 @@ func (s *Server) accessRequired(next http.Handler) http.Handler {
 // stronger than the gate secret, and this lets cookie-authenticated media
 // requests pass without any credential in the URL).
 func (s *Server) gateSatisfied(r *http.Request) bool {
-	if got := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); got != "" && (secureEqual(s.accessSecret, got) || s.svc.IsUnlockToken(got)) {
+	if got := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); got != "" && (secureEqual(s.accessSecret, got) || s.svc.IsUnlockToken(got, r.Context())) {
 		return true
 	}
-	if got := gateCookieValue(r); got != "" && (secureEqual(s.accessSecret, got) || s.svc.IsUnlockToken(got)) {
+	if got := gateCookieValue(r); got != "" && (secureEqual(s.accessSecret, got) || s.svc.IsUnlockToken(got, r.Context())) {
 		return true
 	}
 	if tok, _ := bearerTokenFrom(r); tok != "" {
-		if _, err := s.svc.ParseToken(tok); err == nil {
-			return true
+		if claims, err := s.svc.ParseToken(tok); err == nil && claims.TelegramID != 0 {
+			// Bind gate access to the currently authorized Telegram account,
+			// matching sessionRequired: a stale token from another account
+			// must not pass the gate and mint a session for this one.
+			profile, perr := s.svc.Me(r.Context())
+			if perr == nil && profile.TelegramID == claims.TelegramID {
+				if ok, aerr := s.svc.Authorized(r.Context()); aerr == nil && ok {
+					return true
+				}
+			}
 		}
 	}
 	return false

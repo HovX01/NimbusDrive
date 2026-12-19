@@ -12,7 +12,7 @@ import {
   Send,
   Trash2,
 } from "lucide-react";
-import { fetchFileBlob, fetchThumbBlob, mediaStreamUrl, type Node } from "../api";
+import { downloadUrl, fetchFileBlob, fetchThumbBlob, mediaStreamUrl, type Node } from "../api";
 import { extOf, formatBytes, kindLabel, previewKind } from "../lib/files";
 import { cn } from "@/lib/utils";
 import { FileThumb } from "./FileThumb";
@@ -120,16 +120,20 @@ function PreviewContent({
       return;
     }
 
+    if (kind === "pdf") {
+      // Load the same-origin download URL directly so the server's
+      // Content-Security-Policy sandbox header applies to the PDF document.
+      setUrl(downloadUrl(node.id));
+      setLoading(false);
+      return;
+    }
+
     (async () => {
       try {
         const blob = await fetchFileBlob(token, node.id);
         if (cancelled) return;
         if (kind === "text") {
           setText(await blob.text());
-        } else if (kind === "pdf") {
-          const objectUrl = URL.createObjectURL(blob);
-          urls.push(objectUrl);
-          setUrl(objectUrl);
         }
       } catch (e) {
         if (!cancelled) setError((e as Error).message);

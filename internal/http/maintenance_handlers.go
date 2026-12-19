@@ -28,7 +28,7 @@ func (s *Server) runTrashRetention(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) localCompact(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackBackupRequest(r) && !secureEqual(s.svc.BackupSecret, r.Header.Get("X-Nimbus-Backup")) {
+	if !secureEqual(s.svc.BackupSecret, r.Header.Get("X-Nimbus-Backup")) {
 		writeErr(w, domain.ErrUnauthorized)
 		return
 	}

@@ -521,7 +521,7 @@ func uniqueImportName(ctx context.Context, tx *sql.Tx, parentID, name string, is
 }
 
 func importNodeID(ctx context.Context, tx *sql.Tx, preferred string) string {
-	if preferred == "" || preferred == "root" {
+	if preferred == "" || preferred == "root" || !safeNodeID(preferred) {
 		return uuid.NewString()
 	}
 	var n int
@@ -529,6 +529,19 @@ func importNodeID(ctx context.Context, tx *sql.Tx, preferred string) string {
 		return preferred
 	}
 	return uuid.NewString()
+}
+
+// safeNodeID reports whether an imported node ID is a single safe path
+// segment. IDs are used to build media-cache, thumbnail and editor-proxy
+// paths, so separators and dot segments must never survive an import.
+func safeNodeID(id string) bool {
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	if strings.ContainsAny(id, `/\`) {
+		return false
+	}
+	return !filepath.IsAbs(id)
 }
 
 func importHashNode(ctx context.Context, tx *sql.Tx, hash string, restoreDeleted bool) (string, error) {
