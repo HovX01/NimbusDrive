@@ -517,6 +517,7 @@ export function nimbusDemoBackendPlugin(): Plugin {
               { channel_id: 3, count: 224, bytes: 2_720_000_000 },
             ],
             daily: buildRecentDays(14),
+            encryption_enabled: true,
             trash_retention: {
               ran_at: "2026-12-09T04:00:00Z",
               days: 30,

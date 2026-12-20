@@ -9,6 +9,7 @@ import {
   History,
   Loader2,
   RefreshCw,
+  ShieldCheck,
   StickyNote,
   Upload,
 } from "lucide-react";
@@ -174,6 +175,15 @@ export function HomePage(props: Props) {
                 <span className="tabular-nums">{stats.total_folders.toLocaleString()} folders</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums">{(stats.by_channel?.length ?? 0).toLocaleString()} Telegram channels</span>
+                {stats.encryption_enabled && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                      AES-256-GCM encryption enabled
+                    </span>
+                  </>
+                )}
               </>
             ) : (
               <span>Your personal cloud, ready when you are.</span>

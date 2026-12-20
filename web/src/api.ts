@@ -609,6 +609,7 @@ export type StorageStats = {
   by_channel: StorageBucketStats[] | null;
   daily: DayPoint[] | null;
   trash_retention?: TrashRetentionReport | null;
+  encryption_enabled?: boolean;
 };
 
 export async function fetchStorageStats(token: string, days = 30) {

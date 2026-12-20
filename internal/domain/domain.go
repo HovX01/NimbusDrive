@@ -192,4 +192,7 @@ type StorageStats struct {
 	ByChannel      []StorageBucketStats  `json:"by_channel"`
 	Daily          []DayPoint            `json:"daily"`
 	TrashRetention *TrashRetentionReport `json:"trash_retention,omitempty"`
+	// EncryptionEnabled reports whether new file parts are encrypted with
+	// AES-256-GCM before upload.
+	EncryptionEnabled bool `json:"encryption_enabled"`
 }

@@ -92,5 +92,10 @@ func (s *Services) StorageStats(ctx context.Context, days int) (domain.StorageSt
 	if s.Nodes == nil {
 		return domain.StorageStats{}, domain.ErrNotConfigured
 	}
-	return s.Nodes.StorageStats(ctx, days)
+	stats, err := s.Nodes.StorageStats(ctx, days)
+	if err != nil {
+		return stats, err
+	}
+	stats.EncryptionEnabled = s.Encryption != nil
+	return stats, nil
 }
