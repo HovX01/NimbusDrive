@@ -44,6 +44,9 @@ type Services struct {
 	JWTTTL    time.Duration
 	ChunkSize int
 	DataDir   string
+	// Encryption wraps new file parts in AES-256-GCM before upload. Nil keeps
+	// the legacy plaintext behavior (tests, or an explicitly disabled key).
+	Encryption *PartEncryptor
 	// UploadWorkers caps parallel chunks per web upload.
 	UploadWorkers int
 	Backup        *backup.Service
@@ -682,12 +685,22 @@ func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID stri
 				if recycle != nil {
 					defer recycle()
 				}
+				// Encrypt inside the worker so concurrent chunks encrypt in
+				// parallel instead of serializing the reader loop.
+				payload := chunk
+				if s.Encryption != nil {
+					var encErr error
+					payload, encErr = s.Encryption.Encrypt(chunk)
+					if encErr != nil {
+						return encErr
+					}
+				}
 				var msgID int
 				var upErr error
 				if s3 {
-					msgID, upErr = s.uploadS3Part(gctx, channelID, pn, nodeID, chunk)
+					msgID, upErr = s.uploadS3Part(gctx, channelID, pn, nodeID, payload)
 				} else {
-					msgID, upErr = s.Blobs.UploadPart(gctx, channelID, pn, nodeID, bytes.NewReader(chunk), int64(len(chunk)))
+					msgID, upErr = s.Blobs.UploadPart(gctx, channelID, pn, nodeID, bytes.NewReader(payload), int64(len(payload)))
 				}
 				if upErr != nil {
 					return upErr
@@ -852,20 +865,16 @@ func (s *Services) DownloadNodeRange(ctx context.Context, node domain.Node, w io
 
 func (s *Services) writePartSlice(ctx context.Context, part domain.FilePart, skip, take int64, w io.Writer) error {
 	if skip == 0 && take == part.Size {
-		return s.Blobs.DownloadPart(ctx, part.ChannelID, part.MessageID, w)
+		return s.downloadPart(ctx, part, w)
 	}
-	var buf bytes.Buffer
-	if part.Size > 0 {
-		buf.Grow(int(part.Size))
-	}
-	if err := s.Blobs.DownloadPart(ctx, part.ChannelID, part.MessageID, &buf); err != nil {
+	data, err := s.readPart(ctx, part)
+	if err != nil {
 		return err
 	}
-	data := buf.Bytes()
 	if int64(len(data)) < skip+take {
 		return fmt.Errorf("short telegram part: have %d want %d+%d", len(data), skip, take)
 	}
-	_, err := w.Write(data[skip : skip+take])
+	_, err = w.Write(data[skip : skip+take])
 	return err
 }
 

@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
 
 func TestLoadChunkDefaultsAndCap(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
@@ -41,6 +45,41 @@ func TestLoadJWTDefaultTTLIsOneWeek(t *testing.T) {
 	}
 	if cfg.JWTTTLHours != 48 {
 		t.Fatalf("JWT_TTL_HOURS=48 honored = %dh, want 48", cfg.JWTTTLHours)
+	}
+}
+
+func TestLoadEncryptionKeyAutoCreatesPersistsAndHonorsEnv(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("NIMBUS_ENCRYPTION_KEY", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.EncryptionKey) != 32 {
+		t.Fatalf("auto-generated encryption key length = %d, want 32", len(cfg.EncryptionKey))
+	}
+	again, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(cfg.EncryptionKey, again.EncryptionKey) {
+		t.Fatal("auto-generated encryption key was not persisted across loads")
+	}
+
+	envKey := bytes.Repeat([]byte{0xab}, 32)
+	t.Setenv("NIMBUS_ENCRYPTION_KEY", strings.Repeat("ab", 32))
+	fromEnv, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(fromEnv.EncryptionKey, envKey) {
+		t.Fatal("NIMBUS_ENCRYPTION_KEY was not honored")
+	}
+
+	t.Setenv("NIMBUS_ENCRYPTION_KEY", "too-short")
+	if _, err := Load(); err == nil {
+		t.Fatal("short NIMBUS_ENCRYPTION_KEY must be rejected")
 	}
 }
 

@@ -94,7 +94,7 @@ func (s *Services) ensureMediaCache(ctx context.Context, node domain.Node, parts
 			return "", err
 		}
 		for _, part := range parts {
-			if err := s.Blobs.DownloadPart(ctx, part.ChannelID, part.MessageID, f); err != nil {
+			if err := s.downloadPart(ctx, part, f); err != nil {
 				_ = f.Close()
 				_ = os.Remove(tmp)
 				return "", fmt.Errorf("telegram download: %w", err)

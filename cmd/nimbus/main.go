@@ -36,6 +36,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	encryptor, err := app.NewPartEncryptor(cfg.EncryptionKey)
+	if err != nil {
+		log.Fatalf("file encryption key: %v", err)
+	}
 
 	dbStart := time.Now()
 	store, err := sqlite.Open(cfg.DatabaseURL)
@@ -45,6 +49,7 @@ func main() {
 	defer store.Close()
 	log.Printf("database ready in %s", time.Since(dbStart).Round(time.Millisecond))
 	log.Printf("telegram chunk size: %d bytes (%d MiB), upload workers: %d", cfg.ChunkSize, cfg.ChunkSize>>20, cfg.UploadWorkers)
+	log.Println("file encryption: AES-256-GCM enabled for new uploads (existing plaintext parts remain readable)")
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -99,6 +104,7 @@ func main() {
 		ChunkSize:          cfg.ChunkSize,
 		DataDir:            cfg.DataDir,
 		UploadWorkers:      cfg.UploadWorkers,
+		Encryption:         encryptor,
 		BackupSecret:       cfg.BackupSecret,
 		DBImport:           store,
 		Maintenance:        store,

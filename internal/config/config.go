@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -14,13 +15,18 @@ import (
 )
 
 type Config struct {
-	Port                  string
-	DataDir               string
-	WebDir                string
-	DatabaseURL           string
-	JWTSecret             string
-	AccessSecret          string
-	APIKey                string
+	Port         string
+	DataDir      string
+	WebDir       string
+	DatabaseURL  string
+	JWTSecret    string
+	AccessSecret string
+	APIKey       string
+	// EncryptionKey is the 32-byte AES-256 key for file parts sent to
+	// Telegram. NIMBUS_ENCRYPTION_KEY overrides; otherwise it is auto-created
+	// in <DATA_DIR>/encryption.key. Losing it makes encrypted parts
+	// unrecoverable, so back it up with the database.
+	EncryptionKey         []byte
 	Public                bool
 	JWTTTLHours           int
 	TelegramAPIID         int
@@ -189,6 +195,22 @@ func Load() (Config, error) {
 		cfg.BackupSecret = secret
 	}
 
+	// File-part encryption key (AES-256-GCM). Auto-create one so upgrades keep
+	// working without configuration, but never overwrite an existing key.
+	encKeyRaw := strings.TrimSpace(os.Getenv("NIMBUS_ENCRYPTION_KEY"))
+	if encKeyRaw == "" {
+		secret, err := loadOrCreateSecretFile(cfg.DataDir, "encryption.key")
+		if err != nil {
+			return Config{}, err
+		}
+		encKeyRaw = secret
+	}
+	encKey, err := decodeEncryptionKey(encKeyRaw)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.EncryptionKey = encKey
+
 	if cfg.ChunkSize < 64*1024 {
 		return Config{}, fmt.Errorf("CHUNK_SIZE must be at least 64KiB")
 	}
@@ -245,7 +267,6 @@ func Load() (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("NIMBUS_IP_GUARD_MODE must be off, monitor or enforce (got %q)", cfg.IPGuardMode)
 	}
-	var err error
 	if cfg.IPAllowlist, err = normalizeNetworkList("NIMBUS_IP_ALLOWLIST", cfg.IPAllowlist); err != nil {
 		return Config{}, err
 	}
@@ -283,6 +304,25 @@ func firstNonEmptyEnv(keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// decodeEncryptionKey accepts a 32-byte key encoded as hex or base64.
+// Requiring the full 32 bytes keeps AES-256 (rather than a truncated key) and
+// avoids silently hashing weak passphrases.
+func decodeEncryptionKey(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("NIMBUS_ENCRYPTION_KEY is empty")
+	}
+	if key, err := hex.DecodeString(raw); err == nil && len(key) == 32 {
+		return key, nil
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if key, err := enc.DecodeString(raw); err == nil && len(key) == 32 {
+			return key, nil
+		}
+	}
+	return nil, fmt.Errorf("NIMBUS_ENCRYPTION_KEY must be 32 bytes encoded as hex or base64 (got %d characters)", len(raw))
 }
 
 func loadOrCreateSecretFile(dataDir, name string) (string, error) {
