@@ -11,8 +11,10 @@ createRoot(document.getElementById("root")!).render(
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("/sw.js").catch(() => {
-      /* ignore — share target still works after install on some browsers */
-    });
+    void navigator.serviceWorker
+      .register(`/sw.js?v=${encodeURIComponent(__BUILD_ID__)}`, { updateViaCache: "none" })
+      .catch(() => {
+        /* ignore — share target still works after install on some browsers */
+      });
   });
 }

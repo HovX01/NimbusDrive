@@ -247,28 +247,67 @@ func (s *Server) Router() http.Handler {
 func spaHandler(webDir string) http.HandlerFunc {
 	root := http.Dir(webDir)
 	fileServer := http.FileServer(root)
+	serveIndex := func(w http.ResponseWriter, r *http.Request) {
+		f, err := os.Open(filepath.Join(webDir, "index.html"))
+		if err != nil {
+			if os.IsNotExist(err) || errors.Is(err, fs.ErrNotExist) {
+				http.NotFound(w, r)
+				return
+			}
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		defer f.Close()
+		setNoStoreHeaders(w)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// Zero modtime deliberately skips Last-Modified / If-Modified-Since so
+		// a stale mobile client always receives the current index.html.
+		http.ServeContent(w, r, "index.html", time.Time{}, f)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/docs/") {
 			http.NotFound(w, r)
 			return
 		}
 		path := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-		if path == "." || path == "" {
-			http.ServeFile(w, r, filepath.Join(webDir, "index.html"))
+		if path == "." || path == "" || path == "index.html" {
+			serveIndex(w, r)
 			return
 		}
 		f, err := root.Open(path)
 		if err != nil {
 			if os.IsNotExist(err) || errors.Is(err, fs.ErrNotExist) {
-				http.ServeFile(w, r, filepath.Join(webDir, "index.html"))
+				// Never answer a missing hashed asset with index.html: a stale
+				// client would execute HTML as JS instead of dropping its cache.
+				if strings.HasPrefix(path, "assets/") {
+					http.NotFound(w, r)
+					return
+				}
+				serveIndex(w, r)
 				return
 			}
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
 		_ = f.Close()
+		switch {
+		case strings.HasPrefix(path, "assets/"):
+			// Vite filenames are content-hashed, so they can be cached forever.
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		default:
+			// sw.js, manifest.webmanifest, and unhashed public assets must
+			// revalidate so mobile/PWA clients pick up deploys without a hard
+			// refresh.
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		}
 		fileServer.ServeHTTP(w, r)
 	}
+}
+
+func setNoStoreHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
 }
 
 func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
@@ -1090,6 +1129,7 @@ func secureEqual(want, got string) bool {
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
