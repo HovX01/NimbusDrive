@@ -2,6 +2,8 @@ package config
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -48,23 +50,20 @@ func TestLoadJWTDefaultTTLIsOneWeek(t *testing.T) {
 	}
 }
 
-func TestLoadEncryptionKeyAutoCreatesPersistsAndHonorsEnv(t *testing.T) {
-	t.Setenv("DATA_DIR", t.TempDir())
+func TestLoadEncryptionKeyFromEnvOnly(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
 	t.Setenv("NIMBUS_ENCRYPTION_KEY", "")
 
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.EncryptionKey) != 32 {
-		t.Fatalf("auto-generated encryption key length = %d, want 32", len(cfg.EncryptionKey))
+	if cfg.EncryptionKey != nil {
+		t.Fatalf("encryption key without env = %x, want nil", cfg.EncryptionKey)
 	}
-	again, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(cfg.EncryptionKey, again.EncryptionKey) {
-		t.Fatal("auto-generated encryption key was not persisted across loads")
+	if _, err := os.Stat(filepath.Join(dataDir, "encryption.key")); !os.IsNotExist(err) {
+		t.Fatalf("encryption.key file must not be auto-created (stat err = %v)", err)
 	}
 
 	envKey := bytes.Repeat([]byte{0xab}, 32)
@@ -75,6 +74,9 @@ func TestLoadEncryptionKeyAutoCreatesPersistsAndHonorsEnv(t *testing.T) {
 	}
 	if !bytes.Equal(fromEnv.EncryptionKey, envKey) {
 		t.Fatal("NIMBUS_ENCRYPTION_KEY was not honored")
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "encryption.key")); !os.IsNotExist(err) {
+		t.Fatalf("encryption.key file must not be created when env is set (stat err = %v)", err)
 	}
 
 	t.Setenv("NIMBUS_ENCRYPTION_KEY", "too-short")

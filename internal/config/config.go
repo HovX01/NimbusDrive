@@ -22,10 +22,10 @@ type Config struct {
 	JWTSecret    string
 	AccessSecret string
 	APIKey       string
-	// EncryptionKey is the 32-byte AES-256 key for file parts sent to
-	// Telegram. NIMBUS_ENCRYPTION_KEY overrides; otherwise it is auto-created
-	// in <DATA_DIR>/encryption.key. Losing it makes encrypted parts
-	// unrecoverable, so back it up with the database.
+	// EncryptionKey is the optional 32-byte AES-256 key for file parts sent to
+	// Telegram, read only from NIMBUS_ENCRYPTION_KEY. Nil disables file
+	// encryption; losing the key makes encrypted parts unrecoverable, so back
+	// it up securely outside the server.
 	EncryptionKey         []byte
 	Public                bool
 	JWTTTLHours           int
@@ -195,21 +195,17 @@ func Load() (Config, error) {
 		cfg.BackupSecret = secret
 	}
 
-	// File-part encryption key (AES-256-GCM). Auto-create one so upgrades keep
-	// working without configuration, but never overwrite an existing key.
+	// File-part encryption key (AES-256-GCM), supplied via the environment
+	// only. An unset/blank key disables encryption for new uploads; an invalid
+	// value fails startup instead of silently falling back to plaintext.
 	encKeyRaw := strings.TrimSpace(os.Getenv("NIMBUS_ENCRYPTION_KEY"))
-	if encKeyRaw == "" {
-		secret, err := loadOrCreateSecretFile(cfg.DataDir, "encryption.key")
+	if encKeyRaw != "" {
+		encKey, err := decodeEncryptionKey(encKeyRaw)
 		if err != nil {
 			return Config{}, err
 		}
-		encKeyRaw = secret
+		cfg.EncryptionKey = encKey
 	}
-	encKey, err := decodeEncryptionKey(encKeyRaw)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.EncryptionKey = encKey
 
 	if cfg.ChunkSize < 64*1024 {
 		return Config{}, fmt.Errorf("CHUNK_SIZE must be at least 64KiB")
@@ -267,6 +263,7 @@ func Load() (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("NIMBUS_IP_GUARD_MODE must be off, monitor or enforce (got %q)", cfg.IPGuardMode)
 	}
+	var err error
 	if cfg.IPAllowlist, err = normalizeNetworkList("NIMBUS_IP_ALLOWLIST", cfg.IPAllowlist); err != nil {
 		return Config{}, err
 	}

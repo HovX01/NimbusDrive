@@ -36,9 +36,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
-	encryptor, err := app.NewPartEncryptor(cfg.EncryptionKey)
-	if err != nil {
-		log.Fatalf("file encryption key: %v", err)
+	var encryptor *app.PartEncryptor
+	if len(cfg.EncryptionKey) > 0 {
+		encryptor, err = app.NewPartEncryptor(cfg.EncryptionKey)
+		if err != nil {
+			log.Fatalf("file encryption key: %v", err)
+		}
 	}
 
 	dbStart := time.Now()
@@ -49,7 +52,11 @@ func main() {
 	defer store.Close()
 	log.Printf("database ready in %s", time.Since(dbStart).Round(time.Millisecond))
 	log.Printf("telegram chunk size: %d bytes (%d MiB), upload workers: %d", cfg.ChunkSize, cfg.ChunkSize>>20, cfg.UploadWorkers)
-	log.Println("file encryption: AES-256-GCM enabled for new uploads (existing plaintext parts remain readable)")
+	if encryptor != nil {
+		log.Println("file encryption: AES-256-GCM enabled for new uploads (existing plaintext parts remain readable)")
+	} else {
+		log.Println("file encryption: disabled (set NIMBUS_ENCRYPTION_KEY to enable AES-256-GCM for new uploads)")
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
