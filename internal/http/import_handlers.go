@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/encryption"
 )
 
 const maxDatabaseImportBytes = 512 << 20
@@ -20,12 +21,12 @@ func (s *Server) importDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxDatabaseImportBytes)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeErr(w, fmt.Errorf("%w: upload a Nimbus .sqlite backup (max 512 MiB)", domain.ErrValidation))
+		writeErr(w, fmt.Errorf("%w: upload a Nimbus .sqlite or .sqlite.enc backup (max 512 MiB)", domain.ErrValidation))
 		return
 	}
 	file, _, err := r.FormFile("file")
 	if err != nil {
-		writeErr(w, fmt.Errorf("%w: choose a .sqlite backup to import", domain.ErrValidation))
+		writeErr(w, fmt.Errorf("%w: choose a .sqlite or .sqlite.enc backup to import", domain.ErrValidation))
 		return
 	}
 	defer file.Close()
@@ -56,6 +57,22 @@ func (s *Server) importDatabase(w http.ResponseWriter, r *http.Request) {
 	if err := tmp.Close(); err != nil {
 		writeErr(w, err)
 		return
+	}
+
+	encrypted, err := encryption.IsEncryptedFile(tmpName)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if encrypted {
+		if s.svc.Encryption == nil {
+			writeErr(w, fmt.Errorf("%w: backup is encrypted; set NIMBUS_ENCRYPTION_KEY to import it", domain.ErrValidation))
+			return
+		}
+		if err := s.svc.Encryption.DecryptFile(tmpName, tmpName); err != nil {
+			writeErr(w, fmt.Errorf("%w: decrypt backup: %v", domain.ErrValidation, err))
+			return
+		}
 	}
 
 	snapshotDir := filepath.Join(s.svc.DataDir, "import-backups")

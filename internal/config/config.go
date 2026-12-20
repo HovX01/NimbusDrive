@@ -22,10 +22,10 @@ type Config struct {
 	JWTSecret    string
 	AccessSecret string
 	APIKey       string
-	// EncryptionKey is the optional 32-byte AES-256 key for file parts sent to
-	// Telegram, read only from NIMBUS_ENCRYPTION_KEY. Nil disables file
-	// encryption; losing the key makes encrypted parts unrecoverable, so back
-	// it up securely outside the server.
+	// EncryptionKey is the optional 32-byte AES-256-GCM key for new storage
+	// uploads and backups, read only from NIMBUS_ENCRYPTION_KEY. Nil disables
+	// encryption; losing the key makes encrypted data and backups unrecoverable,
+	// so back it up securely outside the server.
 	EncryptionKey         []byte
 	Public                bool
 	JWTTTLHours           int
@@ -195,15 +195,12 @@ func Load() (Config, error) {
 		cfg.BackupSecret = secret
 	}
 
-	// File-part encryption key (AES-256-GCM), supplied via the environment
-	// only. An unset/blank key disables encryption for new uploads; an invalid
-	// value fails startup instead of silently falling back to plaintext.
-	encKeyRaw := strings.TrimSpace(os.Getenv("NIMBUS_ENCRYPTION_KEY"))
-	if encKeyRaw != "" {
-		encKey, err := decodeEncryptionKey(encKeyRaw)
-		if err != nil {
-			return Config{}, err
-		}
+	// Encryption key (AES-256-GCM), supplied via the environment only. An
+	// unset/blank key disables encryption for new uploads and backups; an
+	// invalid value fails startup instead of silently falling back to plaintext.
+	if encKey, err := EncryptionKeyFromEnv(); err != nil {
+		return Config{}, err
+	} else {
 		cfg.EncryptionKey = encKey
 	}
 
@@ -301,6 +298,16 @@ func firstNonEmptyEnv(keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// EncryptionKeyFromEnv reads and decodes NIMBUS_ENCRYPTION_KEY from the
+// environment. An unset or blank value returns nil without error.
+func EncryptionKeyFromEnv() ([]byte, error) {
+	raw := strings.TrimSpace(os.Getenv("NIMBUS_ENCRYPTION_KEY"))
+	if raw == "" {
+		return nil, nil
+	}
+	return decodeEncryptionKey(raw)
 }
 
 // decodeEncryptionKey accepts a 32-byte key encoded as hex or base64.

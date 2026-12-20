@@ -1,7 +1,11 @@
 package dbbackup
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -10,6 +14,7 @@ import (
 	"time"
 
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/encryption"
 )
 
 type fakeDB struct {
@@ -110,6 +115,60 @@ func TestRunOnceUploadsNamedBackup(t *testing.T) {
 	}
 	if len(indexed) != 1 || indexed[0].Name != entry.Name {
 		t.Fatalf("index mismatch: %+v", indexed)
+	}
+}
+
+func TestRunOnceEncryptsSnapshotWithKey(t *testing.T) {
+	dir := t.TempDir()
+	enc, err := encryption.New(bytes.Repeat([]byte{0x5a}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := []byte("sqlite snapshot with sensitive metadata")
+	blobs := &fakeBlobs{}
+	svc := NewService(dir, &fakeDB{data: plain}, blobs, "nimbus-db-backup", 0, enc)
+
+	entry, err := svc.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, caption, data := blobs.lastUpload()
+	if !strings.HasPrefix(name, "nimbus-db-backup-") || !strings.HasSuffix(name, ".sqlite.enc") {
+		t.Fatalf("encrypted backup name = %q, want .sqlite.enc suffix", name)
+	}
+	if !strings.Contains(caption, "AES-256-GCM encrypted") {
+		t.Fatalf("caption does not mention encryption: %q", caption)
+	}
+	if bytes.Contains(data, plain) {
+		t.Fatal("uploaded database backup still contains plaintext")
+	}
+	if !encryption.IsEncrypted(data) {
+		t.Fatal("uploaded database backup is not encrypted")
+	}
+	if !entry.Encrypted {
+		t.Fatal("entry did not record encryption")
+	}
+	if entry.Size != int64(len(data)) {
+		t.Fatalf("entry size = %d, want uploaded size %d", entry.Size, len(data))
+	}
+	sum := sha256.Sum256(data)
+	if entry.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("entry sha256 = %s, want hash of uploaded ciphertext", entry.SHA256)
+	}
+	got, err := enc.Decrypt(append([]byte(nil), data...))
+	if err != nil {
+		t.Fatalf("decrypt uploaded backup: %v", err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Fatalf("decrypted backup = %q, want %q", got, plain)
+	}
+
+	other, err := encryption.New(bytes.Repeat([]byte{0x11}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Decrypt(append([]byte(nil), data...)); !errors.Is(err, encryption.ErrCorrupt) {
+		t.Fatalf("wrong-key decrypt error = %v, want ErrCorrupt", err)
 	}
 }
 

@@ -431,7 +431,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
 
   async function handleImportDatabase() {
     if (!importFile) {
-      setImportError("Choose a Nimbus .sqlite backup first.");
+      setImportError("Choose a Nimbus .sqlite or .sqlite.enc backup first.");
       return;
     }
     setImportBusy(true);
@@ -1012,7 +1012,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
             <div className="space-y-8">
               <SettingsSection
                 title="Automatic S3 Database Backup"
-                description="Snapshot your Nimbus SQLite metadata index to any S3-compatible bucket on a schedule."
+                description="Snapshot your Nimbus SQLite metadata index to any S3-compatible bucket on a schedule. Database snapshots, backed-up file contents, and manifests are AES-256-GCM encrypted when NIMBUS_ENCRYPTION_KEY is set."
               >
                 <div className="divide-y divide-border/70">
                   {(backupError || backupMessage) && (
@@ -1150,7 +1150,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
 
               <SettingsSection
                 title="Import SQLite Backup"
-                description="Merge a previous Nimbus .sqlite backup into this drive without overwriting existing files."
+                description="Merge a previous Nimbus .sqlite or encrypted .sqlite.enc backup into this drive without overwriting existing files. Encrypted backups decrypt automatically when NIMBUS_ENCRYPTION_KEY is set."
               >
                 <div className="divide-y divide-border/70">
                   {(importError || importMessage) && (
@@ -1184,9 +1184,9 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                   <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
                     <input
                       ref={importInputRef}
-                      aria-label="Database backup file (.sqlite)"
+                      aria-label="Database backup file (.sqlite or .sqlite.enc)"
                       type="file"
-                      accept=".sqlite,.db,application/vnd.sqlite3,application/x-sqlite3"
+                      accept=".sqlite,.sqlite.enc,.db,.enc,application/vnd.sqlite3,application/x-sqlite3,application/octet-stream"
                       className="hidden"
                       onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
                       disabled={importBusy}
@@ -1200,7 +1200,7 @@ export function SettingsPage({ token, onDatabaseImported }: Props) {
                         onClick={() => importInputRef.current?.click()}
                       >
                         <FileUp className="h-4 w-4" />
-                        Choose .sqlite file
+                        Choose backup file
                       </Button>
                       <span className="truncate text-xs text-muted-foreground tabular-nums">
                         {importFile

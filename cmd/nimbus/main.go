@@ -53,9 +53,9 @@ func main() {
 	log.Printf("database ready in %s", time.Since(dbStart).Round(time.Millisecond))
 	log.Printf("telegram chunk size: %d bytes (%d MiB), upload workers: %d", cfg.ChunkSize, cfg.ChunkSize>>20, cfg.UploadWorkers)
 	if encryptor != nil {
-		log.Println("file encryption: AES-256-GCM enabled for new uploads (existing plaintext parts remain readable)")
+		log.Println("file encryption: AES-256-GCM enabled for new uploads and backups (existing plaintext data remains readable)")
 	} else {
-		log.Println("file encryption: disabled (set NIMBUS_ENCRYPTION_KEY to enable AES-256-GCM for new uploads)")
+		log.Println("file encryption: disabled (set NIMBUS_ENCRYPTION_KEY to enable AES-256-GCM for new uploads and backups)")
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -117,7 +117,7 @@ func main() {
 		Maintenance:        store,
 		TrashRetentionDays: cfg.TrashRetentionDays,
 	}
-	backupSvc := backup.NewService(cfg.DataDir, store, svc, store)
+	backupSvc := backup.NewService(cfg.DataDir, store, svc, store, encryptor)
 	svc.Backup = backupSvc
 	// IP guard: new client IPs are reported to the owner's Telegram.
 	// Destination and bot config live in the DB (Settings → Security);
@@ -197,8 +197,12 @@ func main() {
 		log.Println("trusted proxies: defaults (loopback + private ranges); change in Settings > Security or set NIMBUS_TRUSTED_PROXIES")
 	}
 	if cfg.DBBackupEnabled {
-		svc.DBBackup = dbbackup.NewService(cfg.DataDir, store, blobs, cfg.DBBackupPrefix, cfg.DBBackupKeep)
-		log.Printf("telegram database backup enabled (prefix %s, keep %d)", cfg.DBBackupPrefix, cfg.DBBackupKeep)
+		svc.DBBackup = dbbackup.NewService(cfg.DataDir, store, blobs, cfg.DBBackupPrefix, cfg.DBBackupKeep, encryptor)
+		if encryptor != nil {
+			log.Printf("telegram database backup enabled (prefix %s, keep %d, AES-256-GCM encryption on)", cfg.DBBackupPrefix, cfg.DBBackupKeep)
+		} else {
+			log.Printf("telegram database backup enabled (prefix %s, keep %d, plaintext: NIMBUS_ENCRYPTION_KEY is not set)", cfg.DBBackupPrefix, cfg.DBBackupKeep)
+		}
 		if cfg.DBBackupHours > 0 {
 			log.Printf("automatic database backup enabled (every %dh)", cfg.DBBackupHours)
 			go runAutoDBBackup(ctx, svc.DBBackup, time.Duration(cfg.DBBackupHours)*time.Hour)

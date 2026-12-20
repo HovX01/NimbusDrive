@@ -17,6 +17,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/encryption"
 )
 
 type DatabaseSource interface {
@@ -56,33 +57,43 @@ type Manifest struct {
 }
 
 type ManifestItem struct {
-	Kind   string `json:"kind"`
-	NodeID string `json:"node_id,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Key    string `json:"key"`
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
-	Status string `json:"status"`
+	Kind      string `json:"kind"`
+	NodeID    string `json:"node_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Key       string `json:"key"`
+	Size      int64  `json:"size"`
+	SHA256    string `json:"sha256"`
+	Status    string `json:"status"`
+	Encrypted bool   `json:"encrypted,omitempty"`
 }
 
 type Service struct {
-	dataDir  string
-	database DatabaseSource
-	files    FileSource
-	nodes    NodeSource
-	mu       sync.RWMutex
-	jobs     map[string]*JobStatus
-	busy     chan struct{}
+	dataDir    string
+	database   DatabaseSource
+	files      FileSource
+	nodes      NodeSource
+	encryption *encryption.Encryptor
+	mu         sync.RWMutex
+	jobs       map[string]*JobStatus
+	busy       chan struct{}
 }
 
-func NewService(dataDir string, database DatabaseSource, files FileSource, nodes NodeSource) *Service {
+// NewService builds an S3 backup service. When an encryptor is supplied,
+// database snapshots, file contents, and manifests are encrypted with
+// AES-256-GCM before upload.
+func NewService(dataDir string, database DatabaseSource, files FileSource, nodes NodeSource, encryptors ...*encryption.Encryptor) *Service {
+	var enc *encryption.Encryptor
+	if len(encryptors) > 0 {
+		enc = encryptors[0]
+	}
 	return &Service{
-		dataDir:  dataDir,
-		database: database,
-		files:    files,
-		nodes:    nodes,
-		jobs:     make(map[string]*JobStatus),
-		busy:     make(chan struct{}, 1),
+		dataDir:    dataDir,
+		database:   database,
+		files:      files,
+		nodes:      nodes,
+		encryption: enc,
+		jobs:       make(map[string]*JobStatus),
+		busy:       make(chan struct{}, 1),
 	}
 }
 
@@ -206,6 +217,15 @@ func (s *Service) uploadDatabase(ctx context.Context, client *minio.Client, buck
 	if err := s.database.SnapshotToFile(ctx, tmpPath); err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return nil, fmt.Errorf("chmod snapshot: %w", err)
+	}
+	encrypted := s.encryption != nil
+	if encrypted {
+		if err := s.encryption.EncryptFile(tmpPath, tmpPath); err != nil {
+			return nil, fmt.Errorf("encrypt database snapshot: %w", err)
+		}
+	}
 	f, err := os.Open(tmpPath)
 	if err != nil {
 		return nil, err
@@ -216,18 +236,24 @@ func (s *Service) uploadDatabase(ctx context.Context, client *minio.Client, buck
 		return nil, err
 	}
 	key := prefix + "/database/nimbus.db"
+	contentType := "application/vnd.sqlite3"
+	if encrypted {
+		key += ".enc"
+		contentType = "application/octet-stream"
+	}
 	hasher := sha256.New()
 	reader := io.TeeReader(f, hasher)
-	_, err = client.PutObject(ctx, bucket, key, reader, st.Size(), minio.PutObjectOptions{ContentType: "application/vnd.sqlite3"})
+	_, err = client.PutObject(ctx, bucket, key, reader, st.Size(), minio.PutObjectOptions{ContentType: contentType})
 	if err != nil {
 		return nil, fmt.Errorf("upload database: %w", err)
 	}
 	return &ManifestItem{
-		Kind:   "database",
-		Key:    key,
-		Size:   st.Size(),
-		SHA256: hex.EncodeToString(hasher.Sum(nil)),
-		Status: "uploaded",
+		Kind:      "database",
+		Key:       key,
+		Size:      st.Size(),
+		SHA256:    hex.EncodeToString(hasher.Sum(nil)),
+		Status:    "uploaded",
+		Encrypted: encrypted,
 	}, nil
 }
 
@@ -239,31 +265,52 @@ func (s *Service) uploadFile(ctx context.Context, client *minio.Client, bucket, 
 	if node.Type != domain.NodeFile || node.Status != domain.StatusReady {
 		return nil, fmt.Errorf("%w: file %s is not ready", domain.ErrValidation, fileID)
 	}
-	key := prefix + "/files/" + node.ID + "/content"
 	pr, pw := io.Pipe()
+	defer pr.Close()
 	errCh := make(chan error, 1)
 	go func() {
 		_, dlErr := s.files.Download(ctx, node.ID, pw)
 		pw.CloseWithError(dlErr)
 		errCh <- dlErr
 	}()
+
+	key := prefix + "/files/" + node.ID + "/content"
+	contentType := node.MimeType
+	uploadSize := node.Size
+	var reader io.Reader = pr
+	encrypted := s.encryption != nil
+	if encrypted {
+		key += ".enc"
+		contentType = "application/octet-stream"
+		encReader, size, err := s.encryption.EncryptStream(pr, node.Size)
+		if err != nil {
+			return nil, fmt.Errorf("encrypt file %s: %w", fileID, err)
+		}
+		uploadSize = size
+		reader = encReader
+	}
 	hasher := sha256.New()
-	reader := io.TeeReader(pr, hasher)
-	_, err = client.PutObject(ctx, bucket, key, reader, node.Size, minio.PutObjectOptions{ContentType: node.MimeType})
+	reader = io.TeeReader(reader, hasher)
+	_, err = client.PutObject(ctx, bucket, key, reader, uploadSize, minio.PutObjectOptions{ContentType: contentType})
 	if err != nil {
+		_ = pr.CloseWithError(err)
 		return nil, fmt.Errorf("upload file %s: %w", fileID, err)
 	}
+	// PutObject has consumed the declared size; close the read end so a
+	// mis-sized source cannot leave the download goroutine blocked on write.
+	_ = pr.Close()
 	if dlErr := <-errCh; dlErr != nil {
 		return nil, fmt.Errorf("download file %s: %w", fileID, dlErr)
 	}
 	return &ManifestItem{
-		Kind:   "file",
-		NodeID: node.ID,
-		Name:   node.Name,
-		Key:    key,
-		Size:   node.Size,
-		SHA256: hex.EncodeToString(hasher.Sum(nil)),
-		Status: "uploaded",
+		Kind:      "file",
+		NodeID:    node.ID,
+		Name:      node.Name,
+		Key:       key,
+		Size:      uploadSize,
+		SHA256:    hex.EncodeToString(hasher.Sum(nil)),
+		Status:    "uploaded",
+		Encrypted: encrypted,
 	}, nil
 }
 
@@ -272,8 +319,18 @@ func (s *Service) uploadManifest(ctx context.Context, client *minio.Client, buck
 	if err != nil {
 		return err
 	}
+	key := prefix + "/manifest.json"
+	contentType := "application/json"
+	if s.encryption != nil {
+		b, err = s.encryption.Encrypt(b)
+		if err != nil {
+			return err
+		}
+		key += ".enc"
+		contentType = "application/octet-stream"
+	}
 	reader := bytes.NewReader(b)
-	_, err = client.PutObject(ctx, bucket, prefix+"/manifest.json", reader, int64(len(b)), minio.PutObjectOptions{ContentType: "application/json"})
+	_, err = client.PutObject(ctx, bucket, key, reader, int64(len(b)), minio.PutObjectOptions{ContentType: contentType})
 	return err
 }
 

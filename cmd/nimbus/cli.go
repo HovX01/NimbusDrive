@@ -29,8 +29,13 @@ func runCommand(args []string) error {
 			return fmt.Errorf("db: %w", err)
 		}
 		return nil
+	case "decrypt":
+		if err := runDecryptCommand(args[1:]); err != nil {
+			return fmt.Errorf("decrypt: %w", err)
+		}
+		return nil
 	default:
-		return fmt.Errorf("unknown command %q (available: backup, db vacuum)", args[0])
+		return fmt.Errorf("unknown command %q (available: backup, db vacuum, decrypt)", args[0])
 	}
 }
 

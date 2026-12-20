@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/vrc/nimbus/internal/app"
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/encryption"
 )
 
 type fakeDatabaseImporter struct {
@@ -108,5 +110,97 @@ func TestImportDatabaseRestoreDeletedMode(t *testing.T) {
 	}
 	if string(fake.got) != "sqlite bytes" {
 		t.Fatalf("import bytes = %q", fake.got)
+	}
+}
+
+func uploadImportRequest(t *testing.T, s *Server, content []byte, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/backups/import", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	s.importDatabase(rec, req)
+	return rec
+}
+
+func TestImportDatabaseDecryptsEncryptedBackup(t *testing.T) {
+	enc, err := encryption.New(bytes.Repeat([]byte{0x33}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := []byte("sqlite bytes")
+	sealed, err := enc.Encrypt(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeDatabaseImporter{count: domain.ImportSummary{FilesImported: 2}}
+	s := &Server{svc: &app.Services{DataDir: t.TempDir(), DBImport: fake, Encryption: enc}}
+
+	rec := uploadImportRequest(t, s, sealed, "old.sqlite.enc")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Equal(fake.got, plain) {
+		t.Fatalf("import bytes = %q, want decrypted %q", fake.got, plain)
+	}
+}
+
+func TestImportDatabaseEncryptedBackupRequiresKey(t *testing.T) {
+	enc, err := encryption.New(bytes.Repeat([]byte{0x33}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := enc.Encrypt([]byte("sqlite bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeDatabaseImporter{}
+	s := &Server{svc: &app.Services{DataDir: t.TempDir(), DBImport: fake}}
+
+	rec := uploadImportRequest(t, s, sealed, "old.sqlite.enc")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body = %s, want 400", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "NIMBUS_ENCRYPTION_KEY") {
+		t.Fatalf("error does not mention key: %s", rec.Body.String())
+	}
+	if fake.got != nil {
+		t.Fatal("encrypted backup was merged without decrypting")
+	}
+}
+
+func TestImportDatabaseEncryptedBackupRejectsWrongKey(t *testing.T) {
+	enc, err := encryption.New(bytes.Repeat([]byte{0x33}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := enc.Encrypt([]byte("sqlite bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := encryption.New(bytes.Repeat([]byte{0x44}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeDatabaseImporter{}
+	s := &Server{svc: &app.Services{DataDir: t.TempDir(), DBImport: fake, Encryption: wrong}}
+
+	rec := uploadImportRequest(t, s, sealed, "old.sqlite.enc")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body = %s, want 400", rec.Code, rec.Body.String())
+	}
+	if fake.got != nil {
+		t.Fatal("backup with wrong key was merged")
 	}
 }

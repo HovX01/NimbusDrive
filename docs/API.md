@@ -391,7 +391,7 @@ DELETE /api/v1/trash         (empty trash)
 
 ## Database backups
 
-Snapshot `/data/nimbus.db` and upload it to the Telegram storage channel as a named `.sqlite` document.
+Snapshot `/data/nimbus.db` and upload it to the Telegram storage channel as a named `.sqlite` document. When `NIMBUS_ENCRYPTION_KEY` is set, the snapshot is encrypted with AES-256-GCM before upload and named `.sqlite.enc`; the caption notes the encryption. Existing plaintext `.sqlite` backups remain importable.
 
 Nimbus uploads automatically after startup and then every `NIMBUS_DB_BACKUP_INTERVAL_HOURS` (default `24`). A fresh backup from a manual run or trash retention counts, so restarts do not create duplicates. Set it to `0` to disable automatic backups:
 
@@ -425,16 +425,17 @@ Response:
 ```json
 {
   "status": "uploaded",
-  "name": "nimbus-db-backup-20261025T143000Z-a1b2c3d4.sqlite",
+  "name": "nimbus-db-backup-20261025T143000Z-a1b2c3d4.sqlite.enc",
   "message_id": 12345,
   "channel_id": -1001234567890,
-  "size": 262144,
+  "size": 262189,
   "sha256": "…",
+  "encrypted": true,
   "created_at": "2026-10-25T14:30:00Z"
 }
 ```
 
-`GET /api/v1/backups/telegram` lists locally indexed backups. Set `NIMBUS_DB_BACKUP_KEEP` to prune older backups (`0` keeps all) and `NIMBUS_DB_BACKUP_INTERVAL_HOURS` to change the automatic interval (`0` disables the scheduler). Restore by stopping Nimbus, replacing `/data/nimbus.db` with the downloaded snapshot, removing stale `nimbus.db-wal` / `nimbus.db-shm` files, and restarting.
+`GET /api/v1/backups/telegram` lists locally indexed backups. Set `NIMBUS_DB_BACKUP_KEEP` to prune older backups (`0` keeps all) and `NIMBUS_DB_BACKUP_INTERVAL_HOURS` to change the automatic interval (`0` disables the scheduler). To restore, import the downloaded `.sqlite` or `.sqlite.enc` snapshot via **Settings → Backup → Import old database** or `/api/v1/backups/import`; encrypted backups decrypt automatically when `NIMBUS_ENCRYPTION_KEY` is set. For full file replacement, decrypt with `/app/nimbus decrypt downloaded.sqlite.enc /tmp/nimbus.db`, stop Nimbus, replace `/data/nimbus.db` with the plaintext snapshot, remove stale `nimbus.db-wal` / `nimbus.db-shm` files, and restart. Encrypted backups require the key. The S3 backup job uses the same key to encrypt its database snapshot, file contents, and manifest (stored with `.enc` suffixes), and marks manifest items `"encrypted": true`.
 
 ### Trash retention
 
@@ -495,7 +496,7 @@ The CLI calls the running server over loopback (or `NIMBUS_BACKUP_URL`), so it d
 
 ### Merge an old database
 
-Upload a Nimbus `.sqlite` snapshot and merge it into the live drive. The operation is additive: existing rows win.
+Upload a Nimbus `.sqlite` or encrypted `.sqlite.enc` snapshot and merge it into the live drive. Encrypted backups are decrypted server-side with `NIMBUS_ENCRYPTION_KEY`; a missing key or wrong key returns a validation error. The operation is additive: existing rows win.
 
 ```http
 POST /api/v1/backups/import
@@ -503,14 +504,14 @@ Content-Type: multipart/form-data
 X-Nimbus-Access: <access-secret>
 Authorization: Bearer <session-token>
 
-file=<nimbus-db-backup.sqlite>
+file=<nimbus-db-backup.sqlite.enc>
 ```
 
 ```bash
 curl -fsS -X POST "https://your-host/api/v1/backups/import" \
   -H "X-Nimbus-Access: $NIMBUS_ACCESS_SECRET" \
   -H "Authorization: Bearer $NIMBUS_SESSION_TOKEN" \
-  -F "file=@nimbus-db-backup.sqlite" \
+  -F "file=@nimbus-db-backup.sqlite.enc" \
   -F "mode=restore_deleted"
 ```
 

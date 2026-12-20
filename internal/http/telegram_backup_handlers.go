@@ -48,6 +48,7 @@ func (s *Server) startTelegramBackup(w http.ResponseWriter, r *http.Request) {
 		"channel_id": entry.ChannelID,
 		"size":       entry.Size,
 		"sha256":     entry.SHA256,
+		"encrypted":  entry.Encrypted,
 		"created_at": entry.CreatedAt,
 	})
 }

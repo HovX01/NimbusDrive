@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/encryption"
 )
 
 const defaultPrefix = "nimbus-db-backup"
@@ -34,6 +35,7 @@ type Entry struct {
 	ChannelID int64     `json:"channel_id"`
 	Size      int64     `json:"size"`
 	SHA256    string    `json:"sha256"`
+	Encrypted bool      `json:"encrypted,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -45,27 +47,35 @@ type indexFile struct {
 // Telegram document. Database backups are deliberately named so they are easy
 // to find in the channel.
 type Service struct {
-	dataDir string
-	db      DatabaseSource
-	blobs   domain.BlobStore
-	prefix  string
-	keep    int
-	now     func() time.Time
+	dataDir    string
+	db         DatabaseSource
+	blobs      domain.BlobStore
+	prefix     string
+	keep       int
+	encryption *encryption.Encryptor
+	now        func() time.Time
 
 	mu sync.Mutex
 }
 
-func NewService(dataDir string, db DatabaseSource, blobs domain.BlobStore, prefix string, keep int) *Service {
+// NewService builds a Telegram database backup service. When an encryptor is
+// supplied, snapshots are wrapped in the AES-256-GCM envelope before upload.
+func NewService(dataDir string, db DatabaseSource, blobs domain.BlobStore, prefix string, keep int, encryptors ...*encryption.Encryptor) *Service {
 	if keep < 0 {
 		keep = 0
 	}
+	var enc *encryption.Encryptor
+	if len(encryptors) > 0 {
+		enc = encryptors[0]
+	}
 	return &Service{
-		dataDir: dataDir,
-		db:      db,
-		blobs:   blobs,
-		prefix:  sanitizePrefix(prefix),
-		keep:    keep,
-		now:     time.Now,
+		dataDir:    dataDir,
+		db:         db,
+		blobs:      blobs,
+		prefix:     sanitizePrefix(prefix),
+		keep:       keep,
+		encryption: enc,
+		now:        time.Now,
 	}
 }
 
@@ -128,6 +138,12 @@ func (s *Service) runLocked(ctx context.Context, note string) (Entry, error) {
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return Entry{}, fmt.Errorf("chmod snapshot: %w", err)
 	}
+	encrypted := s.encryption != nil
+	if encrypted {
+		if err := s.encryption.EncryptFile(tmpPath, tmpPath); err != nil {
+			return Entry{}, fmt.Errorf("encrypt snapshot: %w", err)
+		}
+	}
 	sum, size, err := hashFile(tmpPath)
 	if err != nil {
 		return Entry{}, err
@@ -138,8 +154,15 @@ func (s *Service) runLocked(ctx context.Context, note string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	name := fmt.Sprintf("%s-%s-%s.sqlite", s.prefix, created.Format("20060102T150405Z"), suffix)
+	ext := ".sqlite"
+	if encrypted {
+		ext = ".sqlite.enc"
+	}
+	name := fmt.Sprintf("%s-%s-%s%s", s.prefix, created.Format("20060102T150405Z"), suffix, ext)
 	caption := fmt.Sprintf("Nimbus database backup | %s | %d bytes | sha256:%s", created.Format(time.RFC3339), size, sum)
+	if encrypted {
+		caption += " | AES-256-GCM encrypted"
+	}
 	if note = strings.TrimSpace(note); note != "" {
 		caption += "\n" + note
 	}
@@ -160,6 +183,7 @@ func (s *Service) runLocked(ctx context.Context, note string) (Entry, error) {
 		ChannelID: channelID,
 		Size:      size,
 		SHA256:    sum,
+		Encrypted: encrypted,
 		CreatedAt: created,
 	}
 	if err := s.record(entry); err != nil {

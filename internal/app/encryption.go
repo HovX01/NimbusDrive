@@ -3,99 +3,40 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"errors"
-	"fmt"
 	"io"
 
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/encryption"
 )
 
 // File parts sent to Telegram are stored as self-describing AES-256-GCM
-// envelopes:
-//
-//	magic "NIMBUS-ENC-PART" | version (1) | nonce (12) | ciphertext | tag (16)
-//
-// The envelope makes encrypted parts distinguishable from plaintext parts
-// uploaded before encryption existed, so old files keep working without a
-// schema migration. The part's plaintext size stays in FilePart.Size; only the
-// bytes at the blob store grow by partOverhead.
+// envelopes (see internal/encryption). The part's plaintext size stays in
+// FilePart.Size; only the bytes at the blob store grow by partOverhead.
 const (
-	partMagicString = "NIMBUS-ENC-PART"
-	partVersion     = byte(1)
-	partNonceSize   = 12
-	partTagSize     = 16
-	partHeaderSize  = len(partMagicString) + 1 + partNonceSize
+	partMagicString = encryption.Magic
+	partVersion     = encryption.Version
+	partNonceSize   = encryption.NonceSize
+	partTagSize     = encryption.TagSize
+	partHeaderSize  = encryption.HeaderSize
 )
 
-var partAAD = append([]byte(partMagicString), partVersion)
-
 var (
-	ErrNotEncryptedPart     = errors.New("part is not encrypted")
-	ErrCorruptEncryptedPart = errors.New("corrupt encrypted part")
+	ErrNotEncryptedPart     = encryption.ErrNotEncrypted
+	ErrCorruptEncryptedPart = encryption.ErrCorrupt
 )
 
 // PartEncryptor encrypts file parts before they are uploaded to Telegram.
 // cipher.AEAD is safe for concurrent use.
-type PartEncryptor struct {
-	aead cipher.AEAD
-}
+type PartEncryptor = encryption.Encryptor
 
 // NewPartEncryptor builds an AES-256-GCM encryptor from a 32-byte key.
 func NewPartEncryptor(key []byte) (*PartEncryptor, error) {
-	if len(key) != 32 {
-		return nil, fmt.Errorf("file encryption key must be 32 bytes (got %d)", len(key))
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	return &PartEncryptor{aead: aead}, nil
-}
-
-// Encrypt wraps plaintext in the encrypted-part envelope. A fresh random
-// nonce is used for every part.
-func (e *PartEncryptor) Encrypt(plain []byte) ([]byte, error) {
-	out := make([]byte, partHeaderSize, partHeaderSize+len(plain)+e.aead.Overhead())
-	copy(out, partMagicString)
-	out[len(partMagicString)] = partVersion
-	nonce := out[len(partMagicString)+1 : partHeaderSize]
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return e.aead.Seal(out, nonce, plain, partAAD), nil
-}
-
-// Decrypt verifies and decrypts an envelope. It may reuse data's storage for
-// the plaintext, so callers must not use data afterwards.
-func (e *PartEncryptor) Decrypt(data []byte) ([]byte, error) {
-	if !IsEncryptedPart(data) {
-		return nil, ErrNotEncryptedPart
-	}
-	if len(data) < partHeaderSize+partTagSize {
-		return nil, fmt.Errorf("%w: part is too short", ErrCorruptEncryptedPart)
-	}
-	if data[len(partMagicString)] != partVersion {
-		return nil, fmt.Errorf("%w: unsupported version %d", ErrCorruptEncryptedPart, data[len(partMagicString)])
-	}
-	nonce := data[len(partMagicString)+1 : partHeaderSize]
-	ciphertext := data[partHeaderSize:]
-	plain, err := e.aead.Open(ciphertext[:0], nonce, ciphertext, partAAD)
-	if err != nil {
-		return nil, fmt.Errorf("%w: authentication failed (wrong encryption key or damaged data)", ErrCorruptEncryptedPart)
-	}
-	return plain, nil
+	return encryption.New(key)
 }
 
 // IsEncryptedPart reports whether data starts with the encrypted-part magic.
 func IsEncryptedPart(data []byte) bool {
-	return bytes.HasPrefix(data, []byte(partMagicString))
+	return encryption.IsEncrypted(data)
 }
 
 // downloadPart writes one part's plaintext to w. Parts uploaded before
