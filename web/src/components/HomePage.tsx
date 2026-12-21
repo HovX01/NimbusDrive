@@ -184,10 +184,6 @@ export function HomePage(props: Props) {
                     </span>
                   </>
                 )}
-                <span aria-hidden="true">·</span>
-                <span className="font-mono text-[10px] text-muted-foreground/70" title="Web build">
-                  build {__BUILD_ID__}
-                </span>
               </>
             ) : (
               <span>Your personal cloud, ready when you are.</span>
