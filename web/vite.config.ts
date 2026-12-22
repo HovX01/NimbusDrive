@@ -2,7 +2,7 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
-import { nimbusDemoBackendPlugin } from "./devMockPlugin";
+import { nimbusDemoBackendPlugin } from "./devMockPlugin.ts";
 
 // Unique per build: use an explicit id or commit when provided, otherwise
 // generate a timestamp + random suffix. Injected into index.html and the JS
@@ -31,7 +31,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), nimbusBuildIdPlugin(), nimbusDemoBackendPlugin()],
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
+      "@": path.resolve(import.meta.dirname, "./src"),
     },
   },
   server: {

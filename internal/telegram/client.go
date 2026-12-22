@@ -568,7 +568,7 @@ func (c *Client) DownloadPart(ctx context.Context, channelID int64, messageID in
 	if err != nil {
 		return err
 	}
-	_, err = downloader.NewDownloader().Download(api, doc.AsInputDocumentFileLocation()).Stream(ctx, w)
+	_, err = downloader.NewDownloader().Download(api, doc.AsInputDocumentFileLocation("")).Stream(ctx, w)
 	return err
 }
 
