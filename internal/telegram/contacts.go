@@ -87,7 +87,10 @@ func (c *Client) SendFileToUser(ctx context.Context, userID int64, filename, mim
 		mimeType = "application/octet-stream"
 	}
 
-	up := uploader.NewUploader(api)
+	up, err := c.uploader()
+	if err != nil {
+		return err
+	}
 	file, err := up.Upload(ctx, uploader.NewUpload(filename, r, size))
 	if err != nil {
 		return err

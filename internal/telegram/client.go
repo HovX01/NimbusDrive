@@ -225,6 +225,20 @@ func (c *Client) waitAPI(ctx context.Context) (*tg.Client, error) {
 	return c.api, nil
 }
 
+// uploader returns gotd's pooled uploader, which sends file parts over
+// separate connections to the upload DC instead of the single primary
+// connection. This allows many parts in flight without triggering Telegram's
+// transport flood limit on the primary session.
+func (c *Client) uploader() (*uploader.Uploader, error) {
+	c.mu.Lock()
+	client := c.client
+	c.mu.Unlock()
+	if client == nil {
+		return nil, fmt.Errorf("telegram api not ready")
+	}
+	return client.Uploader().WithPartSize(uploader.MaximumPartSize), nil
+}
+
 func (c *Client) cacheSelf(ctx context.Context) error {
 	api, err := c.waitAPI(ctx)
 	if err != nil {
@@ -479,8 +493,11 @@ func (c *Client) UploadPart(ctx context.Context, channelID int64, partNo int, na
 	if err != nil {
 		return 0, err
 	}
+	up, err := c.uploader()
+	if err != nil {
+		return 0, err
+	}
 	filename := fmt.Sprintf("%s.part%04d", name, partNo)
-	up := uploader.NewUploader(api).WithPartSize(uploader.MaximumPartSize)
 	file, err := up.Upload(ctx, uploader.NewUpload(filename, r, size))
 	if err != nil {
 		return 0, uploadRateLimit(err)
@@ -516,7 +533,10 @@ func (c *Client) UploadDocument(ctx context.Context, channelID int64, name, capt
 	if err != nil {
 		return 0, err
 	}
-	up := uploader.NewUploader(api).WithPartSize(uploader.MaximumPartSize)
+	up, err := c.uploader()
+	if err != nil {
+		return 0, err
+	}
 	file, err := up.Upload(ctx, uploader.NewUpload(name, r, size))
 	if err != nil {
 		return 0, err
