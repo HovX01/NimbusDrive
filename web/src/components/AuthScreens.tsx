@@ -376,12 +376,11 @@ export function LoginScreen(props: LoginProps) {
 
 export function BootScreen() {
   return (
-    <AuthShell>
-      <div className="grid gap-2.5 pt-2">
-        <Skeleton className="h-5 w-2/3" />
-        <Skeleton className="h-4 w-1/2" />
-        <Skeleton className="mt-2 h-10 w-full" />
+    <div className="grid min-h-dvh place-items-center bg-background">
+      <div className="flex items-center gap-2.5 text-muted-foreground">
+        <LogoMark className="h-6 w-6 animate-pulse text-primary" />
+        <span className="font-display text-sm font-semibold tracking-tight">Nimbus</span>
       </div>
-    </AuthShell>
+    </div>
   );
 }
