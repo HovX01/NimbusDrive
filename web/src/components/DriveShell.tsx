@@ -509,7 +509,7 @@ export function DriveShell(props: Props) {
 
   return (
     <TooltipProvider>
-      <div className="relative flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+      <div className="relative flex h-dvh flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] text-foreground">
       <div className="flex min-h-0 flex-1">
         <input
           ref={fileInput}
@@ -523,7 +523,7 @@ export function DriveShell(props: Props) {
         />
 
         {/* Desktop Sidebar Workspace Rail */}
-        <aside className="hidden h-dvh w-[252px] shrink-0 flex-col overflow-y-auto border-r border-border bg-card/70 lg:flex">
+        <aside className="hidden h-full w-[252px] shrink-0 flex-col overflow-y-auto border-r border-border bg-card/70 lg:flex">
           <div className="flex h-14 items-center border-b border-border/60 px-5">
             <button
               type="button"
@@ -1268,7 +1268,7 @@ export function DriveShell(props: Props) {
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               role="toolbar"
               aria-label="Selection actions"
-              className="absolute bottom-20 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-border bg-foreground px-2 py-1.5 text-background shadow-xl lg:bottom-6"
+              className="absolute bottom-[calc(5rem+env(safe-area-inset-bottom))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-border bg-foreground px-2 py-1.5 text-background shadow-xl lg:bottom-6"
             >
               <span className="px-2.5 text-xs font-semibold tabular-nums whitespace-nowrap">
                 {selectedCount} selected
@@ -1310,7 +1310,7 @@ export function DriveShell(props: Props) {
         {/* Mobile Bottom Navigation Bar (hidden on lg+ where desktop sidebar is active) */}
         <nav
           aria-label="Mobile navigation"
-          className="relative z-40 flex h-14 shrink-0 items-center justify-around border-t border-border bg-card/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
+          className="relative z-40 flex min-h-14 shrink-0 items-center justify-around border-t border-border bg-card/95 px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
         >
           <button
             type="button"
@@ -1395,7 +1395,7 @@ export function DriveShell(props: Props) {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 16 }}
                 transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                className="absolute inset-x-3 bottom-16 mx-auto grid max-w-[400px] gap-1 rounded-2xl border border-border bg-popover p-2 shadow-xl"
+                className="absolute inset-x-3 bottom-[calc(4rem+env(safe-area-inset-bottom))] mx-auto grid max-w-[400px] gap-1 rounded-2xl border border-border bg-popover p-2 shadow-xl"
                 role="menu"
               >
                 {dockSheet === "create" ? (

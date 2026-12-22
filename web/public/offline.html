@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#f8fafc" />
+    <title>Offline — Nimbus</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --fg: #0f172a;
+        --muted: #64748b;
+        --border: #e2e8f0;
+        --brand: #5546d8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f111a;
+          --card: #191d2b;
+          --fg: #f1f5f9;
+          --muted: #94a3b8;
+          --border: #2a3042;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        padding: calc(1.5rem + env(safe-area-inset-top)) 1.5rem calc(1.5rem + env(safe-area-inset-bottom));
+        background: var(--bg);
+        color: var(--fg);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      main {
+        width: min(100%, 26rem);
+        padding: 2rem;
+        border: 1px solid var(--border);
+        border-radius: 1.5rem;
+        background: var(--card);
+        text-align: center;
+        box-shadow: 0 12px 32px -12px rgb(15 23 42 / 0.18);
+      }
+      .mark {
+        display: grid;
+        place-items: center;
+        width: 3.5rem;
+        height: 3.5rem;
+        margin: 0 auto 1.25rem;
+        border-radius: 1rem;
+        background: var(--brand);
+      }
+      .mark svg {
+        width: 2rem;
+        height: 2rem;
+        fill: #fff;
+      }
+      h1 {
+        margin: 0 0 0.5rem;
+        font-size: 1.5rem;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0;
+        color: var(--muted);
+        line-height: 1.55;
+      }
+      button {
+        width: 100%;
+        min-height: 44px;
+        margin-top: 1.5rem;
+        border: 0;
+        border-radius: 0.875rem;
+        background: var(--brand);
+        color: #fff;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--brand);
+        outline-offset: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <circle cx="8" cy="14" r="3.2" />
+          <circle cx="12.8" cy="10.2" r="4.4" />
+          <circle cx="17.2" cy="13.6" r="3.1" />
+          <rect x="5.2" y="13.4" width="15" height="4.1" rx="2.05" />
+        </svg>
+      </div>
+      <h1>You're offline</h1>
+      <p>Nimbus needs a connection to reach your drive. Check your network, then try again.</p>
+      <button type="button" onclick="location.reload()">Try again</button>
+    </main>
+  </body>
+</html>

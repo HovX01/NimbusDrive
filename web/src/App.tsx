@@ -112,11 +112,18 @@ export default function App() {
 
   useEffect(() => {
     const path = window.location.pathname;
+    const params = new URLSearchParams(window.location.search);
     const shared = extractSharedURL(window.location.search);
     if (!shared) return;
     setSharedFetchUrl(shared);
-    if (isShareTargetPath(path) || window.location.search.includes("url=") || window.location.search.includes("text=")) {
-      window.history.replaceState({}, "", "/");
+    const shareLanding = isShareTargetPath(path);
+    if (shareLanding || params.has("url") || params.has("link") || params.has("text")) {
+      // Drop only share payload params; keep unrelated ones such as ?access=
+      // so first-run unlock links are not lost on the share-target cleanup.
+      for (const key of ["url", "link", "text", "title"]) params.delete(key);
+      const qs = params.toString();
+      const nextPath = shareLanding ? "/" : path;
+      window.history.replaceState({}, "", `${nextPath}${qs ? `?${qs}` : ""}${window.location.hash}`);
     }
   }, []);
 

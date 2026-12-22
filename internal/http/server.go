@@ -294,10 +294,14 @@ func spaHandler(webDir string) http.HandlerFunc {
 		case strings.HasPrefix(path, "assets/"):
 			// Vite filenames are content-hashed, so they can be cached forever.
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case path == "manifest.webmanifest":
+			// Go's built-in MIME table has no .webmanifest entry, so set the
+			// spec type explicitly instead of relying on system mime.types.
+			w.Header().Set("Content-Type", "application/manifest+json")
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 		default:
-			// sw.js, manifest.webmanifest, and unhashed public assets must
-			// revalidate so mobile/PWA clients pick up deploys without a hard
-			// refresh.
+			// sw.js, offline.html, and unhashed public assets must revalidate
+			// so mobile/PWA clients pick up deploys without a hard refresh.
 			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 		}
 		fileServer.ServeHTTP(w, r)
