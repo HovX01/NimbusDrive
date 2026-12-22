@@ -46,6 +46,10 @@ const (
 	totpLockout     = 10 * time.Minute
 	totpAttemptWin  = 10 * time.Minute
 	totpAttemptCap  = 10000
+	// Global cap across all source IPs: stops distributed guessing that
+	// rotates addresses to stay under the per-IP limit.
+	totpGlobalMaxFailures = 10
+	totpGlobalLockout     = 10 * time.Minute
 )
 
 // hotpCode computes an RFC 4226 HOTP value.
@@ -240,28 +244,52 @@ func (s *Services) HasTOTP(ctx context.Context) bool {
 	return err == nil && ok
 }
 
+func totpAttemptExpired(st *totpAttemptState, now time.Time) bool {
+	return st == nil || (!now.Before(st.lockedUntil) && now.Sub(st.windowStart) > totpAttemptWin)
+}
+
 func (s *Services) totpLocked(ip string) bool {
 	s.passkeyMu.Lock()
 	defer s.passkeyMu.Unlock()
-	st := s.totpAttempts[ip]
-	if st == nil {
-		return false
-	}
 	now := time.Now()
-	if !now.Before(st.lockedUntil) && now.Sub(st.windowStart) > totpAttemptWin {
-		delete(s.totpAttempts, ip)
-		return false
+	if st, ok := s.totpAttempts[ip]; ok {
+		if totpAttemptExpired(st, now) {
+			delete(s.totpAttempts, ip)
+		} else if now.Before(st.lockedUntil) {
+			return true
+		}
 	}
-	return now.Before(st.lockedUntil)
+	if st := s.totpGlobalAttempts; st != nil {
+		if totpAttemptExpired(st, now) {
+			s.totpGlobalAttempts = nil
+		} else if now.Before(st.lockedUntil) {
+			return true
+		}
+	}
+	return false
 }
 
 // totpPruneLocked drops expired attempt entries so an attacker rotating
 // source IPs cannot grow the map without bound.
 func (s *Services) totpPruneLocked(now time.Time) {
 	for ip, st := range s.totpAttempts {
-		if st == nil || (now.Sub(st.windowStart) > totpAttemptWin && !now.Before(st.lockedUntil)) {
+		if totpAttemptExpired(st, now) {
 			delete(s.totpAttempts, ip)
 		}
+	}
+}
+
+// totpRecordFailureLocked increments one attempt state and locks it for
+// lockout once it reaches maxFailures. Caller holds passkeyMu.
+func totpRecordFailureLocked(st **totpAttemptState, now time.Time, maxFailures int, lockout time.Duration) {
+	if *st == nil || now.Sub((*st).windowStart) > totpAttemptWin {
+		*st = &totpAttemptState{windowStart: now}
+	}
+	(*st).failures++
+	if (*st).failures >= maxFailures {
+		(*st).lockedUntil = now.Add(lockout)
+		(*st).failures = 0
+		(*st).windowStart = now
 	}
 }
 
@@ -272,39 +300,44 @@ func (s *Services) totpRecordFailure(ip string) {
 		s.totpAttempts = make(map[string]*totpAttemptState)
 	}
 	now := time.Now()
-	st := s.totpAttempts[ip]
-	if st == nil && len(s.totpAttempts) >= totpAttemptCap {
-		s.totpPruneLocked(now)
-		if len(s.totpAttempts) >= totpAttemptCap {
-			return
+	recordPerIP := ip != ""
+	if recordPerIP {
+		if _, exists := s.totpAttempts[ip]; !exists && len(s.totpAttempts) >= totpAttemptCap {
+			s.totpPruneLocked(now)
+			if len(s.totpAttempts) >= totpAttemptCap {
+				// Per-IP map is full even after pruning; the global counter
+				// below still protects the code space.
+				recordPerIP = false
+			}
 		}
 	}
-	if st == nil || now.Sub(st.windowStart) > totpAttemptWin {
-		st = &totpAttemptState{windowStart: now}
+	if recordPerIP {
+		st := s.totpAttempts[ip]
+		totpRecordFailureLocked(&st, now, totpMaxFailures, totpLockout)
 		s.totpAttempts[ip] = st
 	}
-	st.failures++
-	if st.failures >= totpMaxFailures {
-		st.lockedUntil = now.Add(totpLockout)
-		st.failures = 0
-		st.windowStart = now
-	}
+	totpRecordFailureLocked(&s.totpGlobalAttempts, now, totpGlobalMaxFailures, totpGlobalLockout)
 }
 
 func (s *Services) totpResetAttempts(ip string) {
 	s.passkeyMu.Lock()
 	defer s.passkeyMu.Unlock()
-	delete(s.totpAttempts, ip)
+	if ip != "" {
+		delete(s.totpAttempts, ip)
+	}
+	s.totpGlobalAttempts = nil
 }
 
 // VerifyTOTPUnlock validates a gate code and returns an unlock token.
 // Codes are single-use (step must exceed the last consumed step) and
-// failures are rate-limited per client IP (5 per 10 minutes → 10 min lock).
+// failures are rate-limited per client IP (5 per 10 minutes → 10 min lock)
+// plus a global cap across all IPs (10 failures → 10 min lock) to stop
+// distributed guessing.
 func (s *Services) VerifyTOTPUnlock(ctx context.Context, code, clientIP string) (string, error) {
 	if s.TOTP == nil {
 		return "", domain.ErrNotConfigured
 	}
-	if clientIP != "" && s.totpLocked(clientIP) {
+	if s.totpLocked(clientIP) {
 		return "", fmt.Errorf("%w: too many attempts — try again later", domain.ErrUnauthorized)
 	}
 	cfg, err := s.TOTP.GetFirstTOTP(ctx)
@@ -315,9 +348,7 @@ func (s *Services) VerifyTOTPUnlock(ctx context.Context, code, clientIP string) 
 		return "", err
 	}
 	fail := func(err error) (string, error) {
-		if clientIP != "" {
-			s.totpRecordFailure(clientIP)
-		}
+		s.totpRecordFailure(clientIP)
 		return "", err
 	}
 	secret, err := s.decryptTOTPSecret(cfg.SecretEnc)
@@ -334,8 +365,6 @@ func (s *Services) VerifyTOTPUnlock(ctx context.Context, code, clientIP string) 
 		}
 		return "", err
 	}
-	if clientIP != "" {
-		s.totpResetAttempts(clientIP)
-	}
+	s.totpResetAttempts(clientIP)
 	return s.MintUnlockToken(cfg.TelegramID, "totp:"+cfg.CreatedAt.UTC().Format(time.RFC3339Nano))
 }

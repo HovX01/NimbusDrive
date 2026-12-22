@@ -192,16 +192,29 @@ func TestAccessCheckProbeMintsNothing(t *testing.T) {
 		t.Fatalf("access-check valid key = %d %s", rec.Code, rec.Body.String())
 	}
 	// No session token is minted and none appears in the body; the only
-	// cookie set is the HttpOnly gate cookie carrying the presented secret
-	// (so later browser requests need no JS-held credential).
+	// cookie set is the HttpOnly gate cookie, carrying a signed gate token
+	// rather than the raw access secret.
 	if strings.Contains(rec.Body.String(), "token") {
 		t.Fatalf("access-check leaked a token in body: %s", rec.Body.String())
 	}
 	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != gateCookieName || cookies[0].Value != "test-access-secret" || !cookies[0].HttpOnly {
+	if len(cookies) != 1 || cookies[0].Name != gateCookieName || !cookies[0].HttpOnly {
 		t.Fatalf("access-check cookies = %+v, want one HttpOnly gate cookie", cookies)
 	}
-	// And that gate cookie alone now satisfies the probe.
+	if cookies[0].Value == "test-access-secret" {
+		t.Fatal("gate cookie stored the raw access secret")
+	}
+	if strings.Contains(cookies[0].Value, "test-access-secret") {
+		t.Fatalf("gate cookie leaks raw access secret: %q", cookies[0].Value)
+	}
+	if !ts.svc.IsAccessUnlockToken(cookies[0].Value, "test-access-secret") {
+		t.Fatal("gate cookie is not a valid signed access unlock token")
+	}
+	if want := int(ts.svc.UnlockTTL().Seconds()); cookies[0].MaxAge != want {
+		t.Fatalf("gate cookie MaxAge = %d, want %d (unlock TTL cap)", cookies[0].MaxAge, want)
+	}
+	// And that gate cookie alone now satisfies the probe without re-issuing
+	// a cookie (no sliding lifetime on every page load).
 	r := httptest.NewRequest("GET", "/api/v1/auth/access-check", nil)
 	r.RemoteAddr = "127.0.0.1:1234"
 	r.AddCookie(cookies[0])
@@ -210,6 +223,23 @@ func TestAccessCheckProbeMintsNothing(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("access-check with gate cookie = %d %s", rec.Code, rec.Body.String())
 	}
+	if got := rec.Result().Cookies(); len(got) != 0 {
+		t.Fatalf("access-check slid gate cookie on valid signed cookie: %+v", got)
+	}
+	// Older raw-secret gate cookies are migrated to a signed token.
+	legacy := &http.Cookie{Name: gateCookieName, Value: "test-access-secret"}
+	r = httptest.NewRequest("GET", "/api/v1/auth/access-check", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.AddCookie(legacy)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("access-check with legacy cookie = %d %s", rec.Code, rec.Body.String())
+	}
+	migrated := rec.Result().Cookies()
+	if len(migrated) != 1 || migrated[0].Name != gateCookieName || migrated[0].Value == "test-access-secret" || !ts.svc.IsAccessUnlockToken(migrated[0].Value, "test-access-secret") {
+		t.Fatalf("legacy gate cookie was not migrated: %+v", migrated)
+	}
 	if rec := probe("wrong"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("access-check wrong key = %d, want 401", rec.Code)
 	}
@@ -217,6 +247,64 @@ func TestAccessCheckProbeMintsNothing(t *testing.T) {
 	// handler itself never alerts, unlike /auth/resume).
 	if got := ts.alertCount(); got != 0 {
 		t.Fatalf("access-check produced %d alerts, want 0", got)
+	}
+}
+
+func TestAccessGateTokenRevokedOnLogout(t *testing.T) {
+	ts := cookieLoginServer(t)
+	ts.server.accessSecret = "test-access-secret"
+	ts.server.requireAccessKey = true
+	handler := ts.server.Router()
+	ts.guard.Wait()
+
+	// Sign in through the gate using the raw access secret to get a session
+	// cookie, and obtain the signed gate cookie from access-check.
+	r := httptest.NewRequest("POST", "/api/v1/auth/sign-in", strings.NewReader(signInBody))
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Nimbus-Access", "test-access-secret")
+	r.Header.Set("X-Nimbus-Session", "cookie")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("gated sign-in = %d %s", rec.Code, rec.Body.String())
+	}
+	session := sessionCookieOf(t, rec)
+
+	r = httptest.NewRequest("GET", "/api/v1/auth/access-check", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("X-Nimbus-Access", "test-access-secret")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("access-check = %d %s", rec.Code, rec.Body.String())
+	}
+	gateCookies := rec.Result().Cookies()
+	if len(gateCookies) != 1 || gateCookies[0].Name != gateCookieName {
+		t.Fatalf("expected signed gate cookie, got %+v", gateCookies)
+	}
+	gate := gateCookies[0]
+
+	r = httptest.NewRequest("POST", "/api/v1/auth/logout", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.AddCookie(session)
+	r.AddCookie(gate)
+	r.Header.Set("Origin", "http://example.com")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// The copied gate token is revoked server-side, not merely cleared from
+	// the browser cookie jar.
+	r = httptest.NewRequest("GET", "/api/v1/auth/access-check", nil)
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.AddCookie(gate)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, r)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked gate token = %d, want 401", rec.Code)
 	}
 }
 

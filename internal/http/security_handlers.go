@@ -19,14 +19,15 @@ import (
 func webAuthnContext(r *http.Request) app.WebAuthnRP {
 	// Forwarded host/proto are only believed from a trusted proxy —
 	// otherwise any client could steer the WebAuthn RP ID / origins.
-	host := r.Host
+	originHost := r.Host
 	if forwardedHeadersTrusted(r) {
 		if fh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fh != "" {
-			host = fh
+			originHost = fh
 		}
 	}
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+	rpID := originHost
+	if h, _, err := net.SplitHostPort(originHost); err == nil {
+		rpID = h
 	}
 	scheme := "http"
 	if r.TLS != nil || (forwardedHeadersTrusted(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
@@ -34,8 +35,8 @@ func webAuthnContext(r *http.Request) app.WebAuthnRP {
 	}
 	// Allowed origins are derived only from the server's own scheme/host;
 	// never echo an arbitrary request Origin header into RPOrigins.
-	origins := []string{scheme + "://" + r.Host}
-	return app.WebAuthnRP{ID: host, Origins: origins}
+	origins := []string{scheme + "://" + originHost}
+	return app.WebAuthnRP{ID: rpID, Origins: origins}
 }
 
 func clientIP(r *http.Request) string {

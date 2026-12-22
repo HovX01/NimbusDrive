@@ -64,11 +64,11 @@ func sessionCookieToken(r *http.Request) (string, bool) {
 	return c.Value, true
 }
 
-// gateCookieName carries the deployment access credential for browser
-// clients: either the access secret (after the user enters it once at the
-// access screen) or a passkey/TOTP unlock JWT. HttpOnly, like the session
-// cookie, so scripts never hold the raw gate credential in localStorage.
-// The access gate accepts it in place of the X-Nimbus-Access header.
+// gateCookieName carries a signed, short-lived gate unlock JWT (≤24h) for
+// browser clients, issued after access-key, passkey, or TOTP verification.
+// The raw access secret is never stored in this cookie. HttpOnly, like the
+// session cookie, so scripts cannot read it; the access gate accepts it in
+// place of the X-Nimbus-Access header.
 const gateCookieName = "nimbus_gate"
 
 func (s *Server) setGateCookie(w http.ResponseWriter, r *http.Request, value string, ttl time.Duration) {

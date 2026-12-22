@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -83,6 +84,9 @@ type Services struct {
 	passkeyPending map[string]pendingWebAuthn
 	totpPending    map[string]pendingTOTPEnroll
 	totpAttempts   map[string]*totpAttemptState
+	// totpGlobalAttempts caps failures across all client IPs so a distributed
+	// attacker rotating source addresses cannot brute-force the 6-digit code.
+	totpGlobalAttempts *totpAttemptState
 
 	// tokenMu guards revokedTokens: jti → expiry of revoked session tokens
 	// (logout / rotation). In-memory by design — a server restart drops the
@@ -96,11 +100,13 @@ type tokenClaims struct {
 	TelegramID int64  `json:"tid"`
 	Username   string `json:"usr"`
 	// Purpose distinguishes session tokens (empty) from access-gate unlock
-	// tokens minted by passkey/TOTP login ("unlock"). Unlock tokens satisfy
-	// only the X-Nimbus-Access gate; they are not API sessions.
+	// tokens minted by the access key, passkey, or TOTP login ("unlock").
+	// Unlock tokens satisfy only the X-Nimbus-Access gate; they are not API
+	// sessions.
 	Purpose string `json:"pur,omitempty"`
-	// Factor binds an unlock token to the specific passkey/TOTP factor that
-	// minted it, so disabling/deleting/replacing that factor invalidates it.
+	// Factor binds an unlock token to the specific access key/passkey/TOTP
+	// factor that minted it, so disabling/deleting/replacing that factor
+	// invalidates it.
 	Factor string `json:"fac,omitempty"`
 	jwt.RegisteredClaims
 }
@@ -323,7 +329,8 @@ func (s *Services) UnlockTTL() time.Duration {
 
 // MintUnlockToken issues a short-lived token that satisfies only the
 // X-Nimbus-Access gate (delivered to the browser as an HttpOnly gate
-// cookie after a passkey or TOTP login). It is not an API session.
+// cookie after access-key, passkey, or TOTP verification). It is not an
+// API session.
 func (s *Services) MintUnlockToken(telegramID int64, factor ...string) (string, error) {
 	ttl := s.UnlockTTL()
 	factorID := ""
@@ -345,11 +352,29 @@ func (s *Services) MintUnlockToken(telegramID int64, factor ...string) (string, 
 	return t.SignedString(s.JWTSecret)
 }
 
-// IsUnlockToken reports whether token is a valid unlock (gate-bypass) token
-// backed by a factor that still exists unchanged.
-func (s *Services) IsUnlockToken(token string, ctxOpt ...context.Context) bool {
+// accessGateFactor binds a gate-unlock token to the current access secret
+// without embedding the secret itself. Rotating the access secret therefore
+// invalidates previously issued access-key gate cookies.
+func accessGateFactor(accessSecret string) string {
+	sum := sha256.Sum256([]byte(accessSecret))
+	return "access:" + hex.EncodeToString(sum[:])
+}
+
+// MintAccessUnlockToken mints a signed, revocable, short-lived gate token
+// after the access key was verified. The browser gate cookie carries this
+// token instead of the raw long-lived access secret.
+func (s *Services) MintAccessUnlockToken(accessSecret string) (string, error) {
+	if accessSecret == "" {
+		return "", domain.ErrNotConfigured
+	}
+	return s.MintUnlockToken(0, accessGateFactor(accessSecret))
+}
+
+// parseUnlockClaims verifies an unlock token's signature, expiry, revocation
+// state, and purpose. Factor validation is left to the caller.
+func (s *Services) parseUnlockClaims(token string) (tokenClaims, bool) {
 	if token == "" || len(s.JWTSecret) == 0 {
-		return false
+		return tokenClaims{}, false
 	}
 	parsed, err := jwt.ParseWithClaims(token, &tokenClaims{}, func(t *jwt.Token) (any, error) {
 		if t.Method != jwt.SigningMethodHS256 {
@@ -361,10 +386,34 @@ func (s *Services) IsUnlockToken(token string, ctxOpt ...context.Context) bool {
 		return s.JWTSecret, nil
 	})
 	if err != nil || !parsed.Valid {
-		return false
+		return tokenClaims{}, false
 	}
 	claims, ok := parsed.Claims.(*tokenClaims)
 	if !ok || claims.Purpose != tokenPurposeUnlock {
+		return tokenClaims{}, false
+	}
+	return *claims, true
+}
+
+// IsAccessUnlockToken reports whether token is a valid gate unlock token
+// minted for accessSecret.
+func (s *Services) IsAccessUnlockToken(token, accessSecret string) bool {
+	if accessSecret == "" {
+		return false
+	}
+	claims, ok := s.parseUnlockClaims(token)
+	if !ok || !strings.HasPrefix(claims.Factor, "access:") {
+		return false
+	}
+	want := accessGateFactor(accessSecret)
+	return subtle.ConstantTimeCompare([]byte(claims.Factor), []byte(want)) == 1
+}
+
+// IsUnlockToken reports whether token is a valid unlock (gate-bypass) token
+// backed by a passkey/TOTP factor that still exists unchanged.
+func (s *Services) IsUnlockToken(token string, ctxOpt ...context.Context) bool {
+	claims, ok := s.parseUnlockClaims(token)
+	if !ok {
 		return false
 	}
 	var ctx context.Context
@@ -397,8 +446,8 @@ func (s *Services) IsUnlockToken(token string, ctxOpt ...context.Context) bool {
 		if credID == "" {
 			return false
 		}
-		_, err := s.Passkeys.GetPasskey(ctx, credID)
-		return err == nil
+		rec, err := s.Passkeys.GetPasskey(ctx, credID)
+		return err == nil && rec.TelegramID == claims.TelegramID
 	default:
 		return false
 	}

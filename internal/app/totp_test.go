@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/base32"
+	"fmt"
 	"testing"
 	"time"
 
@@ -116,6 +117,63 @@ func TestTOTPEnrollUnlockReplayAndLockout(t *testing.T) {
 	}
 	if svc.TOTPEnabledFor(ctx, 42) {
 		t.Fatal("totp still enabled after disable")
+	}
+}
+
+func TestTOTPGlobalFailureCapAcrossIPs(t *testing.T) {
+	repo := &fakeTOTPRepo{}
+	svc := &Services{JWTSecret: []byte("test-jwt-secret-for-totp"), JWTTTL: time.Hour, TOTP: repo}
+	ctx := context.Background()
+	profile := domain.UserProfile{TelegramID: 42, Username: "vault"}
+
+	challengeID, secretB32, _, err := svc.BeginTOTPEnrollment(ctx, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := base32.StdEncoding.DecodeString(secretB32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowStep := uint64(time.Now().Unix() / 30)
+	if err := svc.ConfirmTOTPEnrollment(ctx, profile, challengeID, hotpCode(secret, nowStep)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Failures spread over distinct source IPs (under the per-IP threshold)
+	// still trip the global cap and block a fresh IP from trying a valid code.
+	for i := 0; i < totpGlobalMaxFailures; i++ {
+		ip := fmt.Sprintf("198.51.100.%d", i+1)
+		if _, err := svc.VerifyTOTPUnlock(ctx, "bad", ip); err == nil {
+			t.Fatalf("failure %d unexpectedly accepted", i+1)
+		}
+	}
+	freshCode := hotpCode(secret, nowStep+1)
+	if _, err := svc.VerifyTOTPUnlock(ctx, freshCode, "203.0.113.50"); err == nil {
+		t.Fatal("fresh IP accepted while global TOTP lockout active")
+	}
+}
+
+func TestAccessUnlockTokenBoundToSecret(t *testing.T) {
+	svc := &Services{JWTSecret: []byte("test-jwt-secret-for-access"), JWTTTL: time.Hour}
+	token, err := svc.MintAccessUnlockToken("access-secret-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.IsAccessUnlockToken(token, "access-secret-1") {
+		t.Fatal("valid access unlock token rejected")
+	}
+	if svc.IsAccessUnlockToken(token, "access-secret-2") {
+		t.Fatal("token accepted for a different access secret")
+	}
+	if svc.IsUnlockToken(token) {
+		t.Fatal("access unlock token accepted as a passkey/TOTP unlock token")
+	}
+	if _, err := svc.ParseToken(token); err == nil {
+		t.Fatal("access unlock token accepted as a session token")
+	}
+	svc.RevokeGateToken(token)
+	if svc.IsAccessUnlockToken(token, "access-secret-1") {
+		t.Fatal("revoked access unlock token still accepted")
 	}
 }
 

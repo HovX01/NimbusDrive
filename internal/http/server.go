@@ -428,13 +428,26 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
 // accessCheck is reachable only inside the access-key gate, so a 200 proves
 // the presented credential is valid. It mints no session token and alerts
 // nothing — safe to call on every page load. When the access secret itself
-// was presented in the header (the access screen's "enter key" submit, or
-// the one-time localStorage→cookie migration), it is copied into the
-// HttpOnly gate cookie so later browser requests need no JS-held secret.
+// was presented in the header or an old raw-secret gate cookie, it is
+// exchanged for a signed, short-lived gate token in the HttpOnly gate
+// cookie, so the raw access secret is no longer stored client-side.
 func (s *Server) accessCheck(w http.ResponseWriter, r *http.Request) {
-	if presented := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); secureEqual(s.accessSecret, presented) {
-		s.setGateCookie(w, r, presented, 365*24*time.Hour)
-	} else if s.svc.IsUnlockToken(presented, r.Context()) {
+	header := strings.TrimSpace(r.Header.Get("X-Nimbus-Access"))
+	presented := header
+	fromCookie := false
+	if presented == "" {
+		presented = gateCookieValue(r)
+		fromCookie = presented != ""
+	}
+	switch {
+	case secureEqual(s.accessSecret, presented):
+		token, err := s.svc.MintAccessUnlockToken(s.accessSecret)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		s.setGateCookie(w, r, token, s.svc.UnlockTTL())
+	case !fromCookie && (s.svc.IsUnlockToken(presented, r.Context()) || s.svc.IsAccessUnlockToken(presented, s.accessSecret)):
 		// One-time migration of a legacy localStorage unlock token.
 		s.setGateCookie(w, r, presented, s.svc.UnlockTTL())
 	}
@@ -463,17 +476,18 @@ func (s *Server) avatar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	// Drop the browser-session cookie even if the Telegram logout below
-	// fails, so signing out never leaves a live cookie behind, and revoke
-	// the presented session token so a copied Bearer token dies here too
-	// (the gate cookie is kept: like the old localStorage access key, it
-	// only remembers *gate* access for the next sign-in).
+	// Drop both cookies even if the Telegram logout below fails, so signing
+	// out never leaves a live cookie behind, and revoke the presented
+	// session/gate tokens so copied credentials die here too.
 	clearSessionCookie(w, r)
 	clearGateCookie(w, r)
 	if tok, _ := bearerTokenFrom(r); tok != "" {
 		s.svc.RevokeToken(tok)
 	}
 	if gate := gateCookieValue(r); gate != "" {
+		s.svc.RevokeGateToken(gate)
+	}
+	if gate := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); gate != "" {
 		s.svc.RevokeGateToken(gate)
 	}
 	if err := s.svc.Logout(r.Context()); err != nil {
@@ -1076,16 +1090,29 @@ func (s *Server) accessRequired(next http.Handler) http.Handler {
 	})
 }
 
+// gateCredentialValid accepts the deployment access secret itself (API
+// clients) or a signed gate unlock token from the access key, passkey, or
+// TOTP factor. Raw secrets in old cookies remain accepted for migration;
+// accessCheck exchanges them for signed tokens on the next page load.
+func (s *Server) gateCredentialValid(got string, r *http.Request) bool {
+	if got == "" {
+		return false
+	}
+	return secureEqual(s.accessSecret, got) ||
+		s.svc.IsAccessUnlockToken(got, s.accessSecret) ||
+		s.svc.IsUnlockToken(got, r.Context())
+}
+
 // gateSatisfied reports whether the request passes the deployment gate via
 // header (access secret / unlock token), the HttpOnly gate cookie, or a
 // valid session token (header or session cookie — a session is strictly
 // stronger than the gate secret, and this lets cookie-authenticated media
 // requests pass without any credential in the URL).
 func (s *Server) gateSatisfied(r *http.Request) bool {
-	if got := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); got != "" && (secureEqual(s.accessSecret, got) || s.svc.IsUnlockToken(got, r.Context())) {
+	if got := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); s.gateCredentialValid(got, r) {
 		return true
 	}
-	if got := gateCookieValue(r); got != "" && (secureEqual(s.accessSecret, got) || s.svc.IsUnlockToken(got, r.Context())) {
+	if got := gateCookieValue(r); s.gateCredentialValid(got, r) {
 		return true
 	}
 	if tok, _ := bearerTokenFrom(r); tok != "" {

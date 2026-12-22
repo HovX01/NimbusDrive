@@ -77,7 +77,10 @@ and is additionally bound to the authorized Telegram account.
 `GET /api/v1/auth/access-check` (inside the access-key gate) validates an
 access key without minting a session token or alerting — the UI probes it
 on load instead of using `/auth/resume`. Presenting the access secret (or
-a legacy unlock token) there copies it into the HttpOnly gate cookie.
+a legacy unlock token) exchanges it for a signed, revocable gate token
+(≤24h) in the HttpOnly gate cookie; the raw access secret is never stored
+in the cookie. Older raw-secret gate cookies are migrated on the next
+check.
 
 Login-adjacent endpoints are rate-limited per client IP (passkey/TOTP
 ceremonies, send-code, sign-in: 10/min; access-check: 30/min; returns
@@ -104,8 +107,9 @@ POST /api/v1/auth/totp/verify       -> { unlock_token }   # { "code": "123456" }
 ```
 
 Passkeys require a WebAuthn secure context (HTTPS or localhost). TOTP codes
-are single-use, and failed attempts are rate-limited per client IP
-(5 failures lock the IP for 10 minutes).
+are single-use; failed attempts are rate-limited per client IP (5 failures
+lock that IP for 10 minutes) and globally across all IPs (10 failures lock
+TOTP for 10 minutes) to stop distributed guessing.
 
 ---
 
