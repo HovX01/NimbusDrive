@@ -75,6 +75,7 @@ export default function App() {
   const [passkeyAvailable, setPasskeyAvailable] = useState(false);
   const [totpAvailable, setTotpAvailable] = useState(false);
   const [accessReady, setAccessReady] = useState(false);
+  const [accessChecked, setAccessChecked] = useState(false);
   const [accessDraft, setAccessDraft] = useState("");
   const [token, setToken] = useState<string | null>(() => {
     try {
@@ -86,6 +87,7 @@ export default function App() {
   });
   const [user, setUser] = useState<User | null>(null);
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [sessionChecked, setSessionChecked] = useState(false);
   const [parentId, setParentId] = useState("root");
   const [trail, setTrail] = useState<{ id: string; name: string }[]>([
     { id: "root", name: "My Drive" },
@@ -171,6 +173,7 @@ export default function App() {
         setTotpAvailable(Boolean(s.totp_available));
         if (!required) {
           setAccessReady(true);
+          setAccessChecked(true);
           return;
         }
         // The gate credential lives in the HttpOnly gate cookie. Present a
@@ -184,12 +187,17 @@ export default function App() {
           if (cancelled) return;
           if (legacy) clearAccessKey();
           setAccessReady(true);
+          setAccessChecked(true);
         } catch (e) {
           if (cancelled) return;
+          setAccessChecked(true);
           if (isAccessKeyError((e as Error).message)) clearAccessKey();
         }
       } catch (e) {
-        if (!cancelled) setError((e as Error).message);
+        if (!cancelled) {
+          setAccessChecked(true);
+          setError((e as Error).message);
+        }
       }
     })();
     return () => {
@@ -200,6 +208,7 @@ export default function App() {
   useEffect(() => {
     if (!accessReady) return;
     let cancelled = false;
+    setSessionChecked(false);
     (async () => {
       try {
         const s = await setupStatus();
@@ -244,6 +253,8 @@ export default function App() {
           setConfigured(false);
           setError(msg);
         }
+      } finally {
+        if (!cancelled) setSessionChecked(true);
       }
     })();
     return () => {
@@ -858,6 +869,8 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }
 
+  if (!accessChecked) return <BootScreen />;
+
   if (!accessReady) {
     return (
       <AccessKeyScreen
@@ -875,7 +888,7 @@ export default function App() {
     );
   }
 
-  if (configured === null) return <BootScreen />;
+  if (configured === null || !sessionChecked) return <BootScreen />;
 
   if (!configured) {
     return (
