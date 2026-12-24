@@ -243,6 +243,17 @@ func (g *IPGuard) CurrentAlertChatID() int64 {
 	return g.alertChatID
 }
 
+// CurrentAlertChannelLabel returns the human-readable label for the
+// currently selected alert destination.
+func (g *IPGuard) CurrentAlertChannelLabel() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return alertChannelLabel(g.alertDest, g.alertChatID, g.botConfiguredLocked(), g.NotifyChannel)
+}
+
 // SetEnvBotConfig seeds the environment bot fallback (called once by main
 // before persisted UI settings are applied).
 func (g *IPGuard) SetEnvBotConfig(token, chatID, apiURL string) {
@@ -1246,20 +1257,22 @@ type IPGuardStatus struct {
 	Entries              []domain.IPGuardEntry `json:"entries"`
 }
 
-// alertChannelLabel names the effective delivery path for display. The
-// sender chain falls back storage → saved, so labels reflect the first hop.
+// alertChannelLabel names the effective delivery path for display. Only
+// the storage destination falls back (to Saved Messages); a bot or custom
+// destination that is not configured stays there and reports an error
+// instead of rerouting to the storage channel.
 func alertChannelLabel(dest string, chatID int64, botConfigured bool, fallback string) string {
 	switch dest {
 	case IPAlertDestBot:
 		if botConfigured {
 			return "telegram bot"
 		}
-		return "telegram storage channel"
+		return "telegram bot (not configured)"
 	case IPAlertDestCustom:
 		if chatID != 0 {
 			return "telegram custom group"
 		}
-		return "telegram storage channel"
+		return "telegram custom group (not configured)"
 	case IPAlertDestSaved:
 		return "telegram saved messages"
 	default: // storage

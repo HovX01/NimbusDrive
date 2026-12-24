@@ -283,7 +283,7 @@ func (s *Server) testIPGuardAlert(w http.ResponseWriter, r *http.Request) {
 	}
 	channel := ""
 	if s.svc.IPGuard != nil {
-		channel = s.svc.IPGuard.NotifyChannel
+		channel = s.svc.IPGuard.CurrentAlertChannelLabel()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "sent", "channel": channel})
 }

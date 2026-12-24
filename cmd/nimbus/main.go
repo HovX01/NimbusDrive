@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -147,8 +148,7 @@ func main() {
 	} else if !errors.Is(persistedErr, domain.ErrNotFound) {
 		log.Printf("ip guard: loading ui settings failed: %v (using environment defaults)", persistedErr)
 	}
-	_, _, _, botNow := svc.IPGuard.CurrentBotConfig()
-	log.Printf("ip guard: telegram alerts via %s (destination changeable in Settings > Security)", ipAlertChannelLabel(svc.IPGuard.CurrentAlertDest(), svc.IPGuard.CurrentAlertChatID(), botNow))
+	log.Printf("ip guard: telegram alerts via %s (destination changeable in Settings > Security)", svc.IPGuard.CurrentAlertChannelLabel())
 	// IP geolocation/ASN from the free ip2geo (DB-IP Lite) databases:
 	// load what's on disk now, download/refresh monthly in the background.
 	if cfg.IP2GeoOff {
@@ -184,9 +184,9 @@ func main() {
 	case app.IPGuardOff:
 		log.Println("ip guard disabled (changeable anytime in Settings > Security)")
 	case app.IPGuardEnforce:
-		log.Printf("ip guard ENFORCE: only whitelisted ips may use the api; new ips are reported via %s", ipNotifyChannel)
+		log.Printf("ip guard ENFORCE: only whitelisted ips may use the api; new ips are reported via %s", svc.IPGuard.CurrentAlertChannelLabel())
 	default:
-		log.Printf("ip guard monitor: new ips are reported via %s and allowed until you block them in Settings > Security", ipNotifyChannel)
+		log.Printf("ip guard monitor: new ips are reported via %s and allowed until you block them in Settings > Security", svc.IPGuard.CurrentAlertChannelLabel())
 	}
 	if len(cfg.IPAllowlist) > 0 || len(cfg.IPBlocklist) > 0 {
 		log.Printf("ip guard env lists: allow=%v block=%v", cfg.IPAllowlist, cfg.IPBlocklist)
@@ -341,12 +341,12 @@ func ipAlertChannelLabel(dest string, chatID int64, botConfigured bool) string {
 		if botConfigured {
 			return "telegram bot"
 		}
-		return "telegram storage channel"
+		return "telegram bot (not configured)"
 	case app.IPAlertDestCustom:
 		if chatID != 0 {
 			return "telegram custom group"
 		}
-		return "telegram storage channel"
+		return "telegram custom group (not configured)"
 	case app.IPAlertDestSaved:
 		return "telegram saved messages"
 	default:
@@ -358,7 +358,9 @@ func ipAlertChannelLabel(dest string, chatID int64, botConfigured bool) string {
 // plain text (never files), tagged #IPBLOCK. The effective destination is
 // read per-alert (UI changeable in Settings → Security): storage channel
 // (default; falls back to Saved Messages), Saved Messages, the configured
-// alert bot, or any custom group/channel/user by chat ID.
+// alert bot, or any custom group/channel/user by chat ID. All alerts (new
+// IP, login, repeated failures, S3 lockout, test) use this one sender, and
+// a selected non-storage destination never falls back to storage.
 func ipGuardNotifier(cfg config.Config, tg *telegram.Client, currentDest func() (string, int64), currentBot func() (token, chatID, apiURL string, configured bool)) (func(ctx context.Context, text string) error, string) {
 	selfSend := func(ctx context.Context, text string) error {
 		return tg.SendMessageToSelf(ctx, text)
@@ -371,22 +373,24 @@ func ipGuardNotifier(cfg config.Config, tg *telegram.Client, currentDest func() 
 		return nil
 	}
 	// Bot sender reads the effective config per alert (UI-saved DB values
-	// override env without a restart).
+	// override env without a restart). A configured destination is
+	// authoritative: never silently reroute alerts to the storage channel
+	// when the selected bot/chat cannot be reached.
 	botSend := func(ctx context.Context, text string) error {
 		token, chatID, apiURL, ok := "", "", "", false
 		if currentBot != nil {
 			token, chatID, apiURL, ok = currentBot()
 		}
 		if !ok {
-			return storageSend(ctx, text)
+			return fmt.Errorf("%w: alert destination is bot but bot token/chat ID are not configured", domain.ErrNotConfigured)
 		}
 		if apiURL == "" {
 			apiURL = "https://api.telegram.org"
 		}
 		bot := telegram.NewBotAPI(apiURL, token, chatID)
 		if err := bot.SendMessage(ctx, chatID, text); err != nil {
-			log.Printf("ip guard: telegram bot alert failed (%v); falling back to storage channel", err)
-			return storageSend(ctx, text)
+			log.Printf("ip guard: telegram bot alert failed: %v", err)
+			return err
 		}
 		return nil
 	}
@@ -401,15 +405,15 @@ func ipGuardNotifier(cfg config.Config, tg *telegram.Client, currentDest func() 
 		case app.IPAlertDestBot:
 			return botSend(ctx, text)
 		case app.IPAlertDestCustom:
-			if chatID != 0 {
-				if err := tg.SendMessageToPeerID(ctx, chatID, text); err != nil {
-					log.Printf("ip guard: custom group alert (%d) failed (%v); falling back to storage channel", chatID, err)
-					return storageSend(ctx, text)
-				}
-				return nil
+			if chatID == 0 {
+				return fmt.Errorf("%w: alert destination is custom but no chat ID is configured", domain.ErrNotConfigured)
 			}
-			return storageSend(ctx, text)
-		default: // storage
+			if err := tg.SendMessageToPeerID(ctx, chatID, text); err != nil {
+				log.Printf("ip guard: custom group alert (%d) failed: %v", chatID, err)
+				return err
+			}
+			return nil
+		default: // storage (falls back to Saved Messages if the channel fails)
 			return storageSend(ctx, text)
 		}
 	}

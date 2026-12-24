@@ -677,6 +677,29 @@ func TestIPGuardAlertDestUIOverrideAndReset(t *testing.T) {
 	}
 }
 
+func TestIPGuardAlertChannelLabelNeverClaimsStorageFallbackForUnconfiguredBotOrCustom(t *testing.T) {
+	repo := newFakeIPGuardRepo()
+	guard := NewIPGuard(repo, IPGuardMonitor, nil, nil, nil, "test", nil, IPAlertDestBot)
+	if got := guard.CurrentAlertChannelLabel(); got != "telegram bot (not configured)" {
+		t.Fatalf("unconfigured bot label = %q", got)
+	}
+	svc := &Services{IPGuard: guard}
+	custom := IPAlertDestCustom
+	if _, err := svc.UpdateIPGuardSettings(context.Background(), IPGuardSettingsUpdate{AlertDest: &custom}); err != nil {
+		t.Fatal(err)
+	}
+	if got := guard.CurrentAlertChannelLabel(); got != "telegram custom group (not configured)" {
+		t.Fatalf("unconfigured custom label = %q", got)
+	}
+	status, err := svc.IPGuardStatus(context.Background(), "203.0.113.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.AlertChannel != "telegram custom group (not configured)" {
+		t.Fatalf("status alert channel = %q", status.AlertChannel)
+	}
+}
+
 func TestLoginSuccessAlertContentThrottleAndExpiry(t *testing.T) {
 	repo := newFakeIPGuardRepo()
 	alerts := &alertRecorder{}
