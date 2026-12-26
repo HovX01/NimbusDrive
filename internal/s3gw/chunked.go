@@ -90,3 +90,18 @@ func isAWSChunked(r *http.Request) bool {
 	}
 	return strings.HasPrefix(strings.ToUpper(r.Header.Get("X-Amz-Content-Sha256")), "STREAMING")
 }
+
+// decodedBodySize returns the decoded payload length for aws-chunked requests.
+// Content-Length on those requests counts the chunk signatures and framing, so
+// reserving that much disk overestimates the part size and can reject valid
+// uploads on tight filesystems. Regular requests fall back to ContentLength.
+func decodedBodySize(r *http.Request) int64 {
+	if isAWSChunked(r) {
+		if raw := strings.TrimSpace(r.Header.Get("X-Amz-Decoded-Content-Length")); raw != "" {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
+				return n
+			}
+		}
+	}
+	return r.ContentLength
+}

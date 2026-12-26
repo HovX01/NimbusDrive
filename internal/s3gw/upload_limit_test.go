@@ -1,6 +1,7 @@
 package s3gw
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -110,5 +111,43 @@ func TestGatewaySharesS3SlotsWhileWebKeepsWorkers(t *testing.T) {
 		if err != nil || string(body) != "s" {
 			t.Fatalf("backup %d did not round trip: %q %v", i, body, err)
 		}
+	}
+}
+
+func TestGatewayMultipartReservesDecodedLength(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, srv, ts, _ := newTestServerWithServer(t)
+
+	var mu sync.Mutex
+	var reserved []int64
+	srv.multipart.reserve = func(_ string, size int64) (int64, func(), error) {
+		mu.Lock()
+		reserved = append(reserved, size)
+		mu.Unlock()
+		return size, func() {}, nil
+	}
+
+	client := minioClient(t, ts)
+	if err := client.MakeBucket(ctx, "bigbucket", minio.MakeBucketOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	payload := testData(12 << 20)
+	if _, err := client.PutObject(ctx, "bigbucket", "backup.tar", bytes.NewReader(payload), int64(len(payload)), minio.PutObjectOptions{PartSize: 5 << 20}); err != nil {
+		t.Fatalf("multipart put: %v", err)
+	}
+
+	mu.Lock()
+	got := append([]int64(nil), reserved...)
+	mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("reserved parts = %d, want 3 (%v)", len(got), got)
+	}
+	var total int64
+	for _, size := range got {
+		total += size
+	}
+	if total != int64(len(payload)) {
+		t.Fatalf("reserved total = %d, want decoded payload size %d (parts %v)", total, len(payload), got)
 	}
 }

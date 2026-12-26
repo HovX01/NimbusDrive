@@ -245,6 +245,41 @@ func TestUploadPartsEncryptsAtRestAndReadsBack(t *testing.T) {
 	}
 }
 
+func TestUploadPartsKeepsEncryptedPayloadWithinChunkSize(t *testing.T) {
+	ctx := context.Background()
+	enc := testEncryptor(t)
+	blobs := newEncryptingTestBlobs()
+	const chunkSize = 1024
+	svc := &Services{Blobs: blobs, Encryption: enc, ChunkSize: chunkSize}
+	content := bytes.Repeat([]byte("01234567"), 300)
+
+	parts, total, _, err := svc.uploadParts(ctx, 1, "node-enc", bytes.NewReader(content), chunkSize, 1, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != int64(len(content)) {
+		t.Fatalf("total = %d, want %d", total, len(content))
+	}
+	for i, part := range parts {
+		stored := blobs.stored[part.MessageID]
+		if len(stored) > chunkSize {
+			t.Fatalf("part %d stored size = %d, exceeds chunk size %d", i, len(stored), chunkSize)
+		}
+		if part.Size > int64(chunkSize-partOverhead) {
+			t.Fatalf("part %d plaintext size = %d, want <= %d", i, part.Size, chunkSize-partOverhead)
+		}
+	}
+	var out bytes.Buffer
+	for _, part := range parts {
+		if err := svc.downloadPart(ctx, part, &out); err != nil {
+			t.Fatalf("download part %d: %v", part.PartNo, err)
+		}
+	}
+	if !bytes.Equal(out.Bytes(), content) {
+		t.Fatal("decrypted parts do not match uploaded content")
+	}
+}
+
 func TestLegacyPlaintextFileStillDownloadsAfterUpgrade(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()

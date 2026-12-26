@@ -67,6 +67,43 @@ func TestEncryptStreamRoundTripAcrossChunkBoundaries(t *testing.T) {
 	}
 }
 
+func TestEncryptStreamReusedBuffersAcrossSmallReads(t *testing.T) {
+	enc, err := New(bytes.Repeat([]byte{0x2d}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := make([]byte, 2*StreamChunkSize+123)
+	for i := range plain {
+		plain[i] = byte(i*17 + 3)
+	}
+	reader, wantSize, err := enc.EncryptStream(bytes.NewReader(plain), int64(len(plain)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sealed bytes.Buffer
+	buf := make([]byte, 1000)
+	for {
+		n, err := reader.Read(buf)
+		sealed.Write(buf[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if int64(sealed.Len()) != wantSize {
+		t.Fatalf("encrypted length = %d, want %d", sealed.Len(), wantSize)
+	}
+	got, err := enc.DecryptStream(sealed.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Fatal("decrypted stream does not match plaintext")
+	}
+}
+
 func TestEncryptStreamRejectsShortSource(t *testing.T) {
 	enc, err := New(bytes.Repeat([]byte{0x2d}, 32))
 	if err != nil {

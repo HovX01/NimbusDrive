@@ -89,6 +89,12 @@ func (b *fakeBlobs) DeleteMessages(_ context.Context, channelID int64, ids []int
 
 func newTestServer(t *testing.T) (*app.Services, *httptest.Server, *sqlite.Store) {
 	t.Helper()
+	svc, _, ts, store := newTestServerWithServer(t)
+	return svc, ts, store
+}
+
+func newTestServerWithServer(t *testing.T) (*app.Services, *Server, *httptest.Server, *sqlite.Store) {
+	t.Helper()
 	dataDir := t.TempDir()
 	store, err := sqlite.Open("sqlite://" + filepath.Join(dataDir, "test.db"))
 	if err != nil {
@@ -114,7 +120,7 @@ func newTestServer(t *testing.T) (*app.Services, *httptest.Server, *sqlite.Store
 		ts.Close()
 		_ = store.Close()
 	})
-	return svc, ts, store
+	return svc, srv, ts, store
 }
 
 func minioClient(t *testing.T, ts *httptest.Server) *minio.Client {

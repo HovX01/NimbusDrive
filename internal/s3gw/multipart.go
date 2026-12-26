@@ -54,10 +54,11 @@ type multipartTracker struct {
 	dataDir string
 	mu      sync.Mutex
 	uploads map[string]*multipartUpload
+	reserve func(path string, size int64) (int64, func(), error)
 }
 
 func newMultipartTracker(dataDir string) *multipartTracker {
-	t := &multipartTracker{dataDir: dataDir, uploads: map[string]*multipartUpload{}}
+	t := &multipartTracker{dataDir: dataDir, uploads: map[string]*multipartUpload{}, reserve: app.ReserveUpload}
 	_ = os.MkdirAll(t.stagingDir(), 0o700)
 	return t
 }
@@ -146,7 +147,11 @@ func (t *multipartTracker) putPart(uploadID string, partNo int, r io.Reader, siz
 	if err != nil {
 		return "", err
 	}
-	limit, release, err := app.ReserveUpload(up.Dir, size)
+	reserve := t.reserve
+	if reserve == nil {
+		reserve = app.ReserveUpload
+	}
+	limit, release, err := reserve(up.Dir, size)
 	if err != nil {
 		return "", err
 	}

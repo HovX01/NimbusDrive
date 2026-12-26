@@ -100,6 +100,8 @@ type streamEncryptReader struct {
 	started     bool
 	done        bool
 	pending     []byte
+	plainBuf    []byte
+	frameBuf    []byte
 	err         error
 }
 
@@ -132,8 +134,12 @@ func (r *streamEncryptReader) Read(p []byte) (int, error) {
 		if r.remaining < plainLen {
 			plainLen = r.remaining
 		}
-		plain := make([]byte, plainLen)
-		if _, err := io.ReadFull(r.src, plain); err != nil {
+		if cap(r.plainBuf) < int(plainLen) {
+			r.plainBuf = make([]byte, plainLen)
+		} else {
+			r.plainBuf = r.plainBuf[:plainLen]
+		}
+		if _, err := io.ReadFull(r.src, r.plainBuf); err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				err = io.ErrUnexpectedEOF
 			}
@@ -147,10 +153,15 @@ func (r *streamEncryptReader) Read(p []byte) (int, error) {
 		copy(aad[:], r.header)
 		binary.BigEndian.PutUint64(aad[StreamHeaderSize:], uint64(r.index))
 
-		frame := make([]byte, streamFrameHeaderSize, streamFrameHeaderSize+len(plain)+TagSize)
-		sealed := r.enc.aead.Seal(frame[streamFrameHeaderSize:streamFrameHeaderSize], nonce[:], plain, aad[:])
-		binary.BigEndian.PutUint32(frame[:streamFrameHeaderSize], uint32(len(sealed)))
-		r.pending = frame[:streamFrameHeaderSize+len(sealed)]
+		frameCap := streamFrameHeaderSize + len(r.plainBuf) + TagSize
+		if cap(r.frameBuf) < frameCap {
+			r.frameBuf = make([]byte, streamFrameHeaderSize, frameCap)
+		} else {
+			r.frameBuf = r.frameBuf[:streamFrameHeaderSize]
+		}
+		sealed := r.enc.aead.Seal(r.frameBuf[streamFrameHeaderSize:streamFrameHeaderSize], nonce[:], r.plainBuf, aad[:])
+		binary.BigEndian.PutUint32(r.frameBuf[:streamFrameHeaderSize], uint32(len(sealed)))
+		r.pending = r.frameBuf[:streamFrameHeaderSize+len(sealed)]
 		r.remaining -= plainLen
 		r.index++
 	}

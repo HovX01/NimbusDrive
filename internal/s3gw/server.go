@@ -559,7 +559,7 @@ func (s *Server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 		writeS3Error(w, r, http.StatusBadRequest, codeInvalidPart, "part number must be 1..10000")
 		return
 	}
-	md5Hex, err := s.multipart.putPart(uploadID, partNo, chunkedBody(r), r.ContentLength)
+	md5Hex, err := s.multipart.putPart(uploadID, partNo, chunkedBody(r), decodedBodySize(r))
 	if err != nil {
 		writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 		return

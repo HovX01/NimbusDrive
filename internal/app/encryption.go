@@ -18,6 +18,7 @@ const (
 	partNonceSize   = encryption.NonceSize
 	partTagSize     = encryption.TagSize
 	partHeaderSize  = encryption.HeaderSize
+	partOverhead    = partHeaderSize + partTagSize
 )
 
 var (
@@ -45,7 +46,7 @@ func (s *Services) downloadPart(ctx context.Context, part domain.FilePart, w io.
 	if s.Encryption == nil {
 		return s.Blobs.DownloadPart(ctx, part.ChannelID, part.MessageID, w)
 	}
-	pw := &partDecryptWriter{dst: w, enc: s.Encryption}
+	pw := &partDecryptWriter{dst: w, enc: s.Encryption, size: int(part.Size + int64(partOverhead))}
 	if err := s.Blobs.DownloadPart(ctx, part.ChannelID, part.MessageID, pw); err != nil {
 		return err
 	}
@@ -57,7 +58,11 @@ func (s *Services) downloadPart(ctx context.Context, part domain.FilePart, w io.
 func (s *Services) readPart(ctx context.Context, part domain.FilePart) ([]byte, error) {
 	var buf bytes.Buffer
 	if part.Size > 0 {
-		buf.Grow(int(part.Size))
+		if s.Encryption != nil {
+			buf.Grow(int(part.Size + int64(partOverhead)))
+		} else {
+			buf.Grow(int(part.Size))
+		}
 	}
 	if err := s.Blobs.DownloadPart(ctx, part.ChannelID, part.MessageID, &buf); err != nil {
 		return nil, err
@@ -83,6 +88,7 @@ type partDecryptWriter struct {
 	dst   io.Writer
 	enc   *PartEncryptor
 	buf   bytes.Buffer
+	size  int
 	state int
 }
 
@@ -108,6 +114,9 @@ func (p *partDecryptWriter) Write(b []byte) (int, error) {
 	}
 	if IsEncryptedPart(p.buf.Bytes()) {
 		p.state = partStateEncrypted
+		if extra := p.size - p.buf.Len(); extra > 0 {
+			p.buf.Grow(extra)
+		}
 		return len(b), nil
 	}
 	p.state = partStatePlain

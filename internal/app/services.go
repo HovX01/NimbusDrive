@@ -681,6 +681,11 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 // returns parts sorted by part number. Streaming means the total size is
 // unconstrained — only the reader length limits it.
 func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID string, r io.Reader, chunkSize, workers int, hash, s3 bool) ([]domain.FilePart, int64, string, error) {
+	if s.Encryption != nil && chunkSize > partOverhead {
+		// Leave room for the encrypted envelope so each uploaded part stays
+		// within the configured chunk size even when Services is built directly.
+		chunkSize -= partOverhead
+	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(workers)
 	sem := make(chan struct{}, workers)
@@ -732,7 +737,11 @@ func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID stri
 				defer func() { <-sem }()
 				defer release()
 				if recycle != nil {
-					defer recycle()
+					defer func() {
+						if recycle != nil {
+							recycle()
+						}
+					}()
 				}
 				// Encrypt inside the worker so concurrent chunks encrypt in
 				// parallel instead of serializing the reader loop.
@@ -742,6 +751,10 @@ func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID stri
 					payload, encErr = s.Encryption.Encrypt(chunk)
 					if encErr != nil {
 						return encErr
+					}
+					if recycle != nil {
+						recycle()
+						recycle = nil
 					}
 				}
 				var msgID int
