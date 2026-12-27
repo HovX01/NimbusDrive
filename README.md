@@ -118,7 +118,7 @@ Then `rclone lsd nimbus:` or `rclone mount nimbus: /mnt/nimbus`. For macOS Finde
 
 ### Database backup to Telegram
 
-Nimbus can snapshot its SQLite metadata and upload it to the Telegram storage channel as a clearly named document. Filenames use `<prefix>-<UTC timestamp>-<random>.sqlite` (default prefix `nimbus-db-backup`), or `.sqlite.enc` when `NIMBUS_ENCRYPTION_KEY` is set, in which case the snapshot is AES-256-GCM encrypted before upload. The caption includes the timestamp, size, SHA-256 and an encryption marker when enabled.
+Nimbus can snapshot its SQLite metadata and upload it to the Telegram storage channel as a clearly named document. Filenames use `<prefix>-<UTC timestamp>-<random>.sqlite` (default prefix `nimbus-db-backup`), or `.sqlite.enc` when `NIMBUS_ENCRYPTION_KEY` is set, in which case the snapshot is AES-256-GCM encrypted before upload. The caption includes the timestamp, size, SHA-256 and an encryption marker when enabled. Snapshots use SQLite's online backup API so the drive stays available while the copy runs; encryption and uploads stream from disk, Telegram rate-limit waits are retried, and a manual HTTP backup keeps running if the client or reverse proxy disconnects (bounded by the two-hour server limit).
 
 Automatic backups run after startup and then every `NIMBUS_DB_BACKUP_INTERVAL_HOURS` (default `24`). A restart does not create a duplicate when a newer backup already exists. Set the interval to `0` to disable the scheduler while keeping manual backups and the retention pre-cleanup snapshot:
 

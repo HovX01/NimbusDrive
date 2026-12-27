@@ -1,8 +1,16 @@
 package httpserver
 
 import (
+	"context"
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
+
+	"github.com/vrc/nimbus/internal/app"
+	"github.com/vrc/nimbus/internal/dbbackup"
+	"github.com/vrc/nimbus/internal/domain"
 )
 
 func TestIsLoopbackBackupRequest(t *testing.T) {
@@ -30,5 +38,45 @@ func TestIsLoopbackBackupRequest(t *testing.T) {
 				t.Fatalf("isLoopbackBackupRequest() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+type backupTestDB struct{}
+
+func (backupTestDB) SnapshotToFile(_ context.Context, path string) error {
+	return os.WriteFile(path, []byte("sqlite snapshot"), 0o600)
+}
+
+type backupTestBlobs struct {
+	domain.BlobStore
+}
+
+func (backupTestBlobs) EnsureStorageChannel(context.Context) (int64, error) { return 42, nil }
+
+func (backupTestBlobs) UploadDocument(ctx context.Context, _ int64, _, _ string, r io.Reader, _ int64) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		return 0, err
+	}
+	return 7, nil
+}
+
+func TestTelegramBackupCompletesAfterRequestCancellation(t *testing.T) {
+	svc := &app.Services{
+		DBBackup: dbbackup.NewService(t.TempDir(), backupTestDB{}, backupTestBlobs{}, "test", 0),
+	}
+	s := &Server{svc: svc}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/backups/telegram", nil)
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel()
+	req = req.WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	s.startTelegramBackup(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 }

@@ -30,13 +30,15 @@ func (f *fakeDB) SnapshotToFile(_ context.Context, path string) error {
 }
 
 type fakeBlobs struct {
-	mu        sync.Mutex
-	name      string
-	caption   string
-	data      []byte
-	deleted   []int
-	nextID    int
-	uploadErr error
+	mu         sync.Mutex
+	name       string
+	caption    string
+	data       []byte
+	deleted    []int
+	nextID     int
+	attempts   int
+	uploadErr  error
+	uploadErrs []error
 }
 
 func (f *fakeBlobs) EnsureStorageChannel(context.Context) (int64, error) { return 42, nil }
@@ -46,20 +48,32 @@ func (f *fakeBlobs) UploadPart(context.Context, int64, int, string, io.Reader, i
 }
 
 func (f *fakeBlobs) UploadDocument(_ context.Context, _ int64, name, caption string, r io.Reader, _ int64) (int, error) {
-	if f.uploadErr != nil {
-		return 0, f.uploadErr
-	}
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return 0, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.attempts++
+	uploadErr := f.uploadErr
+	if len(f.uploadErrs) > 0 {
+		uploadErr = f.uploadErrs[0]
+		f.uploadErrs = f.uploadErrs[1:]
+	}
+	if uploadErr != nil {
+		return 0, uploadErr
+	}
 	f.nextID++
 	f.name = name
 	f.caption = caption
 	f.data = data
 	return f.nextID, nil
+}
+
+func (f *fakeBlobs) uploadAttempts() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.attempts
 }
 
 func (f *fakeBlobs) DownloadPart(context.Context, int64, int, io.Writer) error { return nil }
@@ -275,4 +289,134 @@ func TestRunOnceWithCaptionAppendsNote(t *testing.T) {
 	if strings.Contains(caption, "  Trash retention") {
 		t.Fatalf("note was not trimmed: %q", caption)
 	}
+}
+
+func TestRunOnceRetriesRateLimitedUpload(t *testing.T) {
+	dir := t.TempDir()
+	blobs := &fakeBlobs{uploadErrs: []error{
+		&domain.RateLimitError{Err: errors.New("FLOOD_WAIT_1"), RetryAfter: 10 * time.Millisecond},
+	}}
+	svc := NewService(dir, &fakeDB{data: []byte("sqlite snapshot")}, blobs, "nimbus-db-backup", 0)
+
+	entry, err := svc.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := blobs.uploadAttempts(); got != 2 {
+		t.Fatalf("upload attempts = %d, want 2", got)
+	}
+	_, _, data := blobs.lastUpload()
+	if string(data) != "sqlite snapshot" {
+		t.Fatalf("retried upload data = %q", data)
+	}
+	if entry.Size != int64(len("sqlite snapshot")) {
+		t.Fatalf("retried entry size = %d", entry.Size)
+	}
+}
+
+func TestRunOnceDoesNotRetryNonRateLimitUploadError(t *testing.T) {
+	dir := t.TempDir()
+	blobs := &fakeBlobs{uploadErr: errors.New("document rejected")}
+	svc := NewService(dir, &fakeDB{data: []byte("db")}, blobs, "nimbus-db-backup", 0)
+
+	_, err := svc.RunOnce(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "document rejected") {
+		t.Fatalf("RunOnce error = %v", err)
+	}
+	if got := blobs.uploadAttempts(); got != 1 {
+		t.Fatalf("upload attempts = %d, want 1", got)
+	}
+}
+
+func TestRunOnceStopsRetryWhenContextCanceled(t *testing.T) {
+	dir := t.TempDir()
+	blobs := &fakeBlobs{uploadErrs: []error{
+		&domain.RateLimitError{Err: errors.New("FLOOD_WAIT_3600"), RetryAfter: time.Hour},
+	}}
+	svc := NewService(dir, &fakeDB{data: []byte("db")}, blobs, "nimbus-db-backup", 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := svc.RunOnce(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunOnce error = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("retry wait ignored context cancellation: %s", elapsed)
+	}
+	if got := blobs.uploadAttempts(); got != 1 {
+		t.Fatalf("upload attempts = %d, want 1", got)
+	}
+}
+
+type blockingBlobs struct {
+	*fakeBlobs
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingBlobs) UploadDocument(ctx context.Context, channelID int64, name, caption string, r io.Reader, size int64) (int, error) {
+	close(b.started)
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-b.release:
+	}
+	return b.fakeBlobs.UploadDocument(ctx, channelID, name, caption, r, size)
+}
+
+func TestListStaysResponsiveDuringUpload(t *testing.T) {
+	blobs := &blockingBlobs{
+		fakeBlobs: &fakeBlobs{},
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	svc := NewService(t.TempDir(), &fakeDB{data: []byte("db")}, blobs, "nimbus-db-backup", 0)
+	runDone := make(chan error, 1)
+	go func() {
+		_, err := svc.RunOnce(context.Background())
+		runDone <- err
+	}()
+
+	select {
+	case <-blobs.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upload did not start")
+	}
+
+	listDone := make(chan error, 1)
+	go func() {
+		_, err := svc.List()
+		listDone <- err
+	}()
+	select {
+	case err := <-listDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("List blocked while an upload was in progress")
+	}
+
+	close(blobs.release)
+	if err := <-runDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunOnceHasBoundedRunTimeout(t *testing.T) {
+	blobs := &blockingBlobs{
+		fakeBlobs: &fakeBlobs{},
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	svc := NewService(t.TempDir(), &fakeDB{data: []byte("db")}, blobs, "nimbus-db-backup", 0)
+	svc.timeout = 40 * time.Millisecond
+
+	_, err := svc.RunOnce(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunOnce error = %v, want deadline exceeded", err)
+	}
+	close(blobs.release)
 }

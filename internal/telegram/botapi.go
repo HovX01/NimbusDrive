@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,32 +91,62 @@ func (b *BotAPIClient) EnsureStorageChannel(ctx context.Context) (int64, error) 
 }
 
 func (b *BotAPIClient) UploadPart(ctx context.Context, channelID int64, partNo int, name string, r io.Reader, size int64) (int, error) {
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
+	filename := fmt.Sprintf("%s.part%04d", name, partNo)
+	return b.sendDocument(ctx, filename, fmt.Sprintf("nimbus-part:%d", partNo), r, size)
+}
 
+func (b *BotAPIClient) UploadDocument(ctx context.Context, channelID int64, name, caption string, r io.Reader, size int64) (int, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, fmt.Errorf("%w: document name is required", domain.ErrValidation)
+	}
+	return b.sendDocument(ctx, name, caption, r, size)
+}
+
+// sendDocument streams a multipart/form-data request directly from r instead
+// of buffering the entire document in memory. The multipart envelope around
+// the file is built once with a small in-memory placeholder so the exact
+// Content-Length can be supplied to the Bot API server.
+func (b *BotAPIClient) sendDocument(ctx context.Context, filename, caption string, r io.Reader, size int64) (int, error) {
+	var envelope bytes.Buffer
+	w := multipart.NewWriter(&envelope)
 	if err := w.WriteField("chat_id", b.chatID); err != nil {
 		return 0, err
 	}
-	if err := w.WriteField("caption", fmt.Sprintf("nimbus-part:%d", partNo)); err != nil {
-		return 0, err
+	if caption != "" {
+		if err := w.WriteField("caption", caption); err != nil {
+			return 0, err
+		}
 	}
-	filename := fmt.Sprintf("%s.part%04d", name, partNo)
-	part, err := w.CreateFormFile("document", filename)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := io.Copy(part, r); err != nil {
+	if _, err := w.CreateFormFile("document", filename); err != nil {
 		return 0, err
 	}
 	if err := w.Close(); err != nil {
 		return 0, err
 	}
+	closing := []byte("\r\n--" + w.Boundary() + "--\r\n")
+	raw := envelope.Bytes()
+	if !bytes.HasSuffix(raw, closing) {
+		return 0, fmt.Errorf("bot api sendDocument: malformed multipart envelope")
+	}
+	prefix := append([]byte(nil), raw[:len(raw)-len(closing)]...)
+	suffix := append([]byte(nil), closing...)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.botURL("sendDocument"), &buf)
+	bodyReader := r
+	var contentLength int64 = -1
+	if size >= 0 {
+		bodyReader = io.LimitReader(r, size)
+		contentLength = int64(len(prefix)) + size + int64(len(suffix))
+	}
+	body := io.MultiReader(bytes.NewReader(prefix), bodyReader, bytes.NewReader(suffix))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.botURL("sendDocument"), body)
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("Content-Type", w.FormDataContentType())
+	if contentLength >= 0 {
+		req.ContentLength = contentLength
+	}
 
 	resp, err := b.http.Do(req)
 	if err != nil {
@@ -123,16 +154,42 @@ func (b *BotAPIClient) UploadPart(ctx context.Context, channelID int64, partNo i
 	}
 	defer resp.Body.Close()
 
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, fmt.Errorf("bot api read response: %w", err)
+	}
 	var result botResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		if resp.StatusCode >= 400 {
+			msg := strings.TrimSpace(string(respBody))
+			if len(msg) > 200 {
+				msg = msg[:200]
+			}
+			if msg == "" {
+				msg = http.StatusText(resp.StatusCode)
+			}
+			statusErr := fmt.Errorf("bot api sendDocument failed (%d): %s", resp.StatusCode, msg)
+			if resp.StatusCode == http.StatusTooManyRequests {
+				return 0, &domain.RateLimitError{Err: statusErr, RetryAfter: botRetryAfter(resp, 0)}
+			}
+			return 0, statusErr
+		}
 		return 0, fmt.Errorf("bot api decode: %w", err)
 	}
 	if !result.OK {
-		err := fmt.Errorf("bot api sendDocument failed (%d): %s", result.ErrorCode, result.Description)
-		if result.ErrorCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusTooManyRequests {
-			return 0, &domain.RateLimitError{Err: err, RetryAfter: time.Duration(result.Parameters.RetryAfter) * time.Second}
+		code := result.ErrorCode
+		if code == 0 {
+			code = resp.StatusCode
 		}
-		return 0, err
+		desc := strings.TrimSpace(result.Description)
+		if desc == "" {
+			desc = http.StatusText(resp.StatusCode)
+		}
+		statusErr := fmt.Errorf("bot api sendDocument failed (%d): %s", code, desc)
+		if code == http.StatusTooManyRequests || resp.StatusCode == http.StatusTooManyRequests {
+			return 0, &domain.RateLimitError{Err: statusErr, RetryAfter: botRetryAfter(resp, result.Parameters.RetryAfter)}
+		}
+		return 0, statusErr
 	}
 
 	var msg botMessage
@@ -142,58 +199,14 @@ func (b *BotAPIClient) UploadPart(ctx context.Context, channelID int64, partNo i
 	return msg.MessageID, nil
 }
 
-func (b *BotAPIClient) UploadDocument(ctx context.Context, channelID int64, name, caption string, r io.Reader, size int64) (int, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return 0, fmt.Errorf("%w: document name is required", domain.ErrValidation)
-	}
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
-
-	if err := w.WriteField("chat_id", b.chatID); err != nil {
-		return 0, err
-	}
-	if caption != "" {
-		if err := w.WriteField("caption", caption); err != nil {
-			return 0, err
+func botRetryAfter(resp *http.Response, bodySeconds int) time.Duration {
+	delay := time.Duration(bodySeconds) * time.Second
+	if delay <= 0 {
+		if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs > 0 {
+			delay = time.Duration(secs) * time.Second
 		}
 	}
-	part, err := w.CreateFormFile("document", name)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := io.Copy(part, r); err != nil {
-		return 0, err
-	}
-	if err := w.Close(); err != nil {
-		return 0, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.botURL("sendDocument"), &buf)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Content-Type", w.FormDataContentType())
-
-	resp, err := b.http.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("bot api sendDocument: %w", err)
-	}
-	defer resp.Body.Close()
-
-	var result botResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return 0, fmt.Errorf("bot api decode: %w", err)
-	}
-	if !result.OK {
-		return 0, fmt.Errorf("bot api sendDocument failed")
-	}
-
-	var msg botMessage
-	if err := json.Unmarshal(result.Result, &msg); err != nil {
-		return 0, fmt.Errorf("bot api parse message: %w", err)
-	}
-	return msg.MessageID, nil
+	return delay
 }
 
 func (b *BotAPIClient) DownloadPart(ctx context.Context, channelID int64, messageID int, w io.Writer) error {

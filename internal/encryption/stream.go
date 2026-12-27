@@ -19,8 +19,8 @@ import (
 // Every frame uses a nonce made from the random per-stream prefix plus the
 // frame counter. The authenticated data covers the whole header and frame
 // index, so reordering, truncation, or changing the declared size fails
-// authentication. Version 1 is the single-message envelope used for file
-// parts and database snapshots.
+// authentication. Version 1 is the legacy single-message envelope still used
+// for file parts and old backups; database snapshots now use version 2.
 const (
 	StreamVersion         = byte(2)
 	StreamChunkSize       = 4 << 20

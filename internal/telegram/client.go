@@ -539,7 +539,7 @@ func (c *Client) UploadDocument(ctx context.Context, channelID int64, name, capt
 	}
 	file, err := up.Upload(ctx, uploader.NewUpload(name, r, size))
 	if err != nil {
-		return 0, err
+		return 0, uploadRateLimit(err)
 	}
 	req := &tg.MessagesSendMediaRequest{
 		Peer: &tg.InputPeerChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash},
@@ -557,7 +557,7 @@ func (c *Client) UploadDocument(ctx context.Context, channelID int64, name, capt
 	}
 	updates, err := api.MessagesSendMedia(ctx, req)
 	if err != nil {
-		return 0, err
+		return 0, uploadRateLimit(err)
 	}
 	return messageIDFromUpdates(updates)
 }

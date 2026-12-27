@@ -13,6 +13,11 @@ import (
 	"github.com/vrc/nimbus/internal/config"
 )
 
+// backupRequestTimeout matches the server's long-request budget with a small
+// margin so a server-side timeout response is read instead of cancelled by
+// the CLI. Slow Telegram uploads used to hit the old 30 minute limit.
+const backupRequestTimeout = 2*time.Hour + time.Minute
+
 // runBackupCommand triggers the local backup endpoint. Coolify scheduled tasks
 // can run `/app/nimbus backup` without embedding secrets in the command.
 func runBackupCommand(ctx context.Context) error {
@@ -43,7 +48,7 @@ func requestBackup(ctx context.Context, base, backupSecret string) ([]byte, erro
 		return nil, err
 	}
 	req.Header.Set("X-Nimbus-Backup", backupSecret)
-	client := &http.Client{Timeout: 30 * time.Minute}
+	client := &http.Client{Timeout: backupRequestTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("backup request: %w", err)

@@ -16,7 +16,7 @@ import (
 func runCommand(args []string) error {
 	switch args[0] {
 	case "backup":
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), backupRequestTimeout)
 		defer cancel()
 		if err := runBackupCommand(ctx); err != nil {
 			return fmt.Errorf("backup: %w", err)

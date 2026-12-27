@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/vrc/nimbus/internal/domain"
 
-	_ "modernc.org/sqlite"
+	modernsqlite "modernc.org/sqlite"
 )
 
 type Store struct {
@@ -28,7 +28,9 @@ func Open(databaseURL string) (*Store, error) {
 	if path == databaseURL {
 		path = databaseURL
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	// WAL lets the snapshot connection read a consistent copy while the
+	// primary connection continues serving reads and writes.
+	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
@@ -43,12 +45,92 @@ func Open(databaseURL string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// SnapshotToFile writes a consistent online SQLite backup to path. It uses a
+// separate source connection and SQLite's incremental backup API rather than
+// VACUUM INTO on the application's sole connection, so a snapshot does not
+// block API requests or retention work for the whole copy.
 func (s *Store) SnapshotToFile(ctx context.Context, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "VACUUM INTO ?", path)
-	return err
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("snapshot destination already exists: %s", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	if s.path == "" || s.path == ":memory:" || strings.HasPrefix(s.path, "file::memory:") {
+		_, err := s.db.ExecContext(ctx, "VACUUM INTO ?", path)
+		return err
+	}
+
+	dsn := s.path
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	dsn += sep + "_pragma=busy_timeout(5000)&_pragma=query_only(1)"
+	srcDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return err
+	}
+	defer srcDB.Close()
+	srcDB.SetMaxOpenConns(1)
+	conn, err := srcDB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	err = conn.Raw(func(driverConn any) error {
+		backuper, ok := driverConn.(interface {
+			NewBackup(string) (*modernsqlite.Backup, error)
+		})
+		if !ok {
+			return errors.New("sqlite driver does not support online backup")
+		}
+		backup, err := backuper.NewBackup(path)
+		if err != nil {
+			return fmt.Errorf("start online backup: %w", err)
+		}
+		finished := false
+		defer func() {
+			if !finished {
+				_ = backup.Finish()
+			}
+		}()
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			more, err := backup.Step(4096)
+			if err != nil {
+				return fmt.Errorf("online backup: %w", err)
+			}
+			if !more {
+				break
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		finished = true
+		if err := backup.Finish(); err != nil {
+			return fmt.Errorf("finish online backup: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		_ = os.Remove(path)
+		_ = os.Remove(path + "-wal")
+		_ = os.Remove(path + "-shm")
+		_ = os.Remove(path + "-journal")
+		return err
+	}
+	return nil
 }
 func (s *Store) migrate() error {
 	_, err := s.db.Exec(`

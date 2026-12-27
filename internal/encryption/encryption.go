@@ -9,13 +9,15 @@ import (
 	"fmt"
 )
 
-// Stored blobs sent to Telegram use a self-describing AES-256-GCM envelope:
+// Stored blobs sent to Telegram use a self-describing AES-256-GCM envelope
+// with magic "NIMBUS-ENC-PART". Version 1 is the single-message format below:
 //
 //	magic "NIMBUS-ENC-PART" | version (1) | nonce (12) | ciphertext | tag (16)
 //
-// File parts and database backups share the envelope, so encrypted blobs are
-// distinguishable from plaintext data uploaded before encryption existed and
-// old data keeps working without a schema migration.
+// Version 2 is the chunked stream format in stream.go used for database
+// backups and large S3 objects. Both share the magic prefix, so encrypted
+// blobs remain distinguishable from legacy plaintext and old version 1 data
+// keeps working without a schema migration.
 const (
 	Magic      = "NIMBUS-ENC-PART"
 	Version    = byte(1)
@@ -66,10 +68,18 @@ func (e *Encryptor) Encrypt(plain []byte) ([]byte, error) {
 }
 
 // Decrypt verifies and decrypts an envelope. It may reuse data's storage for
-// the plaintext, so callers must not use data afterwards.
+// the plaintext, so callers must not use data afterwards. Both the legacy
+// single-message format (version 1) and the chunked stream format (version 2)
+// are supported.
 func (e *Encryptor) Decrypt(data []byte) ([]byte, error) {
 	if !IsEncrypted(data) {
 		return nil, ErrNotEncrypted
+	}
+	if len(data) < len(Magic)+1 {
+		return nil, fmt.Errorf("%w: data is too short", ErrCorrupt)
+	}
+	if data[len(Magic)] == StreamVersion {
+		return e.DecryptStream(data)
 	}
 	if len(data) < HeaderSize+TagSize {
 		return nil, fmt.Errorf("%w: data is too short", ErrCorrupt)

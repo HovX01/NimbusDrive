@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -36,7 +37,9 @@ func (s *Server) startTelegramBackup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, fmt.Errorf("%w: telegram database backup is disabled", domain.ErrNotConfigured))
 		return
 	}
-	entry, err := s.svc.DBBackup.RunOnce(r.Context())
+	// A proxy or client timeout must not abort an upload that is already in
+	// progress. The backup service applies its own bounded run timeout.
+	entry, err := s.svc.DBBackup.RunOnce(context.WithoutCancel(r.Context()))
 	if err != nil {
 		writeErr(w, err)
 		return
