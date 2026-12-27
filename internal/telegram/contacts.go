@@ -124,6 +124,7 @@ func inputMediaForSend(filename, mimeType string, file tg.InputFileClass, toBot 
 		attrs = append(attrs, &tg.DocumentAttributeAudio{})
 	}
 	return &tg.InputMediaUploadedDocument{
+		ForceFile:  toBot,
 		File:       file,
 		MimeType:   mimeType,
 		Attributes: attrs,

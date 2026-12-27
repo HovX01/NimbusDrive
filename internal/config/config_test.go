@@ -119,6 +119,10 @@ func TestLoadHonorsChunkSizeAndCapsAtTelegramLimit(t *testing.T) {
 		{"209715200", 200 << 20},
 		{"2097152000", 2000 << 20},
 		{"3221225472", 2000 << 20},
+		{"20MiB", 20 << 20},
+		{"50mib", 50 << 20},
+		{"200MB", 200_000_000},
+		{"2GB", 2_000_000_000},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
 			t.Setenv("CHUNK_SIZE", tc.value)

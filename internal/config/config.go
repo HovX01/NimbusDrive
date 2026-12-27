@@ -96,7 +96,7 @@ func Load() (Config, error) {
 		TelegramBotAPIURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("TELEGRAM_BOT_API_URL")), "/"),
 		TelegramBotToken:      strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
 		TelegramStorageChatID: strings.TrimSpace(os.Getenv("TELEGRAM_STORAGE_CHAT_ID")),
-		ChunkSize:             getenvInt("CHUNK_SIZE", 8*1024*1024),
+		ChunkSize:             getenvSize("CHUNK_SIZE", 8*1024*1024),
 		UploadWorkers:         getenvInt("UPLOAD_WORKERS", 3),
 		DBBackupEnabled:       getenvBool("NIMBUS_DB_BACKUP_ENABLED", true),
 		DBBackupPrefix:        getenv("NIMBUS_DB_BACKUP_PREFIX", "nimbus-db-backup"),
@@ -233,7 +233,7 @@ func Load() (Config, error) {
 	}
 
 	if cfg.TelegramBotAPIURL != "" {
-		if botChunk := getenvInt("TELEGRAM_BOT_CHUNK_SIZE", 0); botChunk > 0 {
+		if botChunk := getenvSize("TELEGRAM_BOT_CHUNK_SIZE", 0); botChunk > 0 {
 			if botChunk >= 64*1024 {
 				cfg.ChunkSize = botChunk
 			}
@@ -243,7 +243,7 @@ func Load() (Config, error) {
 	// Every worker holds one chunk in memory, so large values are expensive but
 	// valid. MAX_CHUNK_SIZE lets operators tune the safety ceiling; the default
 	// matches Telegram's practical document limit.
-	maxChunkSize := getenvInt("MAX_CHUNK_SIZE", 2000<<20)
+	maxChunkSize := getenvSize("MAX_CHUNK_SIZE", 2000<<20)
 	if maxChunkSize < 64*1024 {
 		maxChunkSize = 64 * 1024
 	}
@@ -365,6 +365,48 @@ func getenvInt(k string, def int) int {
 		return def
 	}
 	return n
+}
+
+// getenvSize parses byte sizes given either as a plain integer or with a
+// binary (KiB/MiB/GiB) or decimal (KB/MB/GB) suffix. It falls back to def on
+// invalid input, matching getenvInt.
+func getenvSize(k string, def int) int {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return def
+	}
+	lower := strings.ToLower(v)
+	multipliers := []struct {
+		suffix string
+		mult   int64
+	}{
+		{"kib", 1 << 10},
+		{"mib", 1 << 20},
+		{"gib", 1 << 30},
+		{"kb", 1000},
+		{"mb", 1000 * 1000},
+		{"gb", 1000 * 1000 * 1000},
+		{"k", 1 << 10},
+		{"m", 1 << 20},
+		{"g", 1 << 30},
+	}
+	mult := int64(1)
+	num := lower
+	for _, entry := range multipliers {
+		if strings.HasSuffix(lower, entry.suffix) {
+			num = strings.TrimSpace(strings.TrimSuffix(lower, entry.suffix))
+			mult = entry.mult
+			break
+		}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
+	if err != nil || n < 0 {
+		return def
+	}
+	if n > int64(^uint64(0)>>1)/mult {
+		return def
+	}
+	return int(n * mult)
 }
 
 func getenvBool(k string, def bool) bool {

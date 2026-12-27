@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
@@ -26,8 +28,10 @@ const storageChannelAbout = "nimbus-cloud-storage"
 
 const (
 	// gotd's pooled uploader sends one 512 KiB part per connection. Let one
-	// upload use the whole pool; simultaneous uploads share those connections.
-	uploadPoolSize = 16
+	// upload use a large pool; simultaneous uploads share those connections.
+	// Upload payloads are typically AES-GCM ciphertext, so MTProto gzip is
+	// disabled too (see startLocked): it only wastes CPU on every part.
+	uploadPoolSize = 32
 	uploadThreads  = uploadPoolSize
 )
 
@@ -151,6 +155,10 @@ func (c *Client) startLocked(parent context.Context) error {
 	client := telegram.NewClient(c.apiID, c.apiHash, telegram.Options{
 		SessionStorage: storage,
 		UploadPoolSize: uploadPoolSize,
+		// Upload payloads are typically already AES-GCM ciphertext; gzip
+		// cannot shrink them and only burns CPU while adding framing to every
+		// 512 KiB RPC.
+		CompressThreshold: -1,
 	})
 	c.client = client
 	c.upload = nil
@@ -514,15 +522,18 @@ func (c *Client) UploadPart(ctx context.Context, channelID int64, partNo int, na
 		return 0, err
 	}
 	filename := fmt.Sprintf("%s.part%04d", name, partNo)
+	started := time.Now()
 	file, err := up.Upload(ctx, uploader.NewUpload(filename, r, size))
+	logUpload(filename, size, started, err)
 	if err != nil {
 		return 0, uploadRateLimit(err)
 	}
 	updates, err := api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
 		Peer: &tg.InputPeerChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash},
 		Media: &tg.InputMediaUploadedDocument{
-			File:     file,
-			MimeType: "application/octet-stream",
+			ForceFile: true,
+			File:      file,
+			MimeType:  "application/octet-stream",
 			Attributes: []tg.DocumentAttributeClass{
 				&tg.DocumentAttributeFilename{FileName: filename},
 			},
@@ -553,15 +564,18 @@ func (c *Client) UploadDocument(ctx context.Context, channelID int64, name, capt
 	if err != nil {
 		return 0, err
 	}
+	started := time.Now()
 	file, err := up.Upload(ctx, uploader.NewUpload(name, r, size))
+	logUpload(name, size, started, err)
 	if err != nil {
 		return 0, uploadRateLimit(err)
 	}
 	req := &tg.MessagesSendMediaRequest{
 		Peer: &tg.InputPeerChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash},
 		Media: &tg.InputMediaUploadedDocument{
-			File:     file,
-			MimeType: "application/octet-stream",
+			ForceFile: true,
+			File:      file,
+			MimeType:  "application/octet-stream",
 			Attributes: []tg.DocumentAttributeClass{
 				&tg.DocumentAttributeFilename{FileName: name},
 			},
@@ -576,6 +590,22 @@ func (c *Client) UploadDocument(ctx context.Context, channelID int64, name, capt
 		return 0, uploadRateLimit(err)
 	}
 	return messageIDFromUpdates(updates)
+}
+
+func logUpload(name string, size int64, started time.Time, err error) {
+	elapsed := time.Since(started)
+	if size < 10<<20 && elapsed < 5*time.Second {
+		return
+	}
+	if err != nil {
+		log.Printf("telegram upload %s: failed after %s: %v", name, elapsed.Round(time.Millisecond), err)
+		return
+	}
+	rate := 0.0
+	if elapsed > 0 {
+		rate = float64(size) / elapsed.Seconds() / (1 << 20)
+	}
+	log.Printf("telegram upload %s: %.1f MiB in %s (%.1f MiB/s)", name, float64(size)/(1<<20), elapsed.Round(time.Millisecond), rate)
 }
 
 func newRandomID() int64 {
@@ -593,19 +623,38 @@ func (c *Client) DownloadPart(ctx context.Context, channelID int64, messageID in
 	if err != nil {
 		return err
 	}
+	loc, err := channelDocumentLocation(ctx, api, ch, messageID)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	client := c.client
+	c.mu.Unlock()
+	if client == nil {
+		return fmt.Errorf("telegram api not ready")
+	}
+	// Client.Download uses the file DC pools (media-only addresses where
+	// available) and follows FILE_MIGRATE. Refresh the document location by
+	// refetching the channel message if its file_reference expires.
+	_, err = client.Download(loc).WithRefresh(func(ctx context.Context) (tg.InputFileLocationClass, error) {
+		return channelDocumentLocation(ctx, api, ch, messageID)
+	}).Stream(ctx, w)
+	return err
+}
+
+func channelDocumentLocation(ctx context.Context, api *tg.Client, ch *tg.InputChannel, messageID int) (tg.InputFileLocationClass, error) {
 	msgs, err := api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
 		Channel: ch,
 		ID:      []tg.InputMessageClass{&tg.InputMessageID{ID: messageID}},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	doc, err := documentFromMessages(msgs)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = downloader.NewDownloader().Download(api, doc.AsInputDocumentFileLocation("")).Stream(ctx, w)
-	return err
+	return doc.AsInputDocumentFileLocation(""), nil
 }
 
 func (c *Client) DeleteMessages(ctx context.Context, channelID int64, messageIDs []int) error {
