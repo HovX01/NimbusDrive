@@ -25,11 +25,10 @@ const storageChannelTitle = "Nimbus Storage"
 const storageChannelAbout = "nimbus-cloud-storage"
 
 const (
-	// gotd's pooled uploader sends one part per connection. Keep extra
-	// connections so simultaneous S3/WebDAV chunks do not queue behind one
-	// upload, while limiting each upload to 8 in-flight parts (4 MiB).
+	// gotd's pooled uploader sends one 512 KiB part per connection. Let one
+	// upload use the whole pool; simultaneous uploads share those connections.
 	uploadPoolSize = 16
-	uploadThreads  = 8
+	uploadThreads  = uploadPoolSize
 )
 
 // Client owns a single long-lived MTProto connection (Telegram-Drive runner pattern).
