@@ -12,6 +12,7 @@ require (
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
+	github.com/gotd/log v0.1.0
 	github.com/gotd/td v0.180.0
 	github.com/haxqer/ip2geo v0.4.0
 	github.com/haxqer/ip2geo/mmdb v0.4.0
@@ -54,7 +55,6 @@ require (
 	github.com/go-webauthn/x v0.4.1 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/gotd/ige v0.3.0 // indirect
-	github.com/gotd/log v0.1.0 // indirect
 	github.com/gotd/neo v0.1.5 // indirect
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect

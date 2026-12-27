@@ -311,23 +311,24 @@ func (s *Services) BeginPasskeyLogin(rp WebAuthnRP) (json.RawMessage, string, er
 	return options, challengeID, nil
 }
 
-// FinishPasskeyLogin validates the assertion and returns an access-gate
-// unlock token for the credential's account.
-func (s *Services) FinishPasskeyLogin(ctx context.Context, rp WebAuthnRP, challengeID string, credentialJSON []byte) (string, error) {
-	if s.Passkeys == nil {
-		return "", domain.ErrNotConfigured
+// FinishPasskeyLogin validates the assertion and, when the passkey belongs to
+// the server's currently authorized Telegram account, returns a full session
+// (profile + session JWT) — passwordless sign-in with no access key or TOTP.
+func (s *Services) FinishPasskeyLogin(ctx context.Context, rp WebAuthnRP, challengeID string, credentialJSON []byte) (domain.UserProfile, string, error) {
+	if s.Passkeys == nil || s.TG == nil {
+		return domain.UserProfile{}, "", domain.ErrNotConfigured
 	}
 	pending, err := s.popPasskeyChallenge(challengeID, passkeyPurposeLogin)
 	if err != nil {
-		return "", err
+		return domain.UserProfile{}, "", err
 	}
 	wa, err := s.newWebAuthn(rp)
 	if err != nil {
-		return "", err
+		return domain.UserProfile{}, "", err
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(credentialJSON)
 	if err != nil {
-		return "", fmt.Errorf("%w: invalid passkey response", domain.ErrValidation)
+		return domain.UserProfile{}, "", fmt.Errorf("%w: invalid passkey response", domain.ErrValidation)
 	}
 	var matched *passkeyUser
 	var matchedRec domain.PasskeyCredential
@@ -352,8 +353,31 @@ func (s *Services) FinishPasskeyLogin(ctx context.Context, rp WebAuthnRP, challe
 	}
 	cred, err := wa.ValidateDiscoverableLogin(handler, *pending.session, parsed)
 	if err != nil || matched == nil {
-		return "", fmt.Errorf("%w: passkey sign-in failed", domain.ErrUnauthorized)
+		return domain.UserProfile{}, "", fmt.Errorf("%w: passkey sign-in failed", domain.ErrUnauthorized)
+	}
+	ok, err := s.TG.IsAuthorized(ctx)
+	if err != nil {
+		return domain.UserProfile{}, "", err
+	}
+	if !ok {
+		return domain.UserProfile{}, "", fmt.Errorf("%w: telegram session is not authorized on server", domain.ErrNotAuthenticated)
+	}
+	profile, err := s.TG.CurrentUser(ctx)
+	if err != nil {
+		return domain.UserProfile{}, "", err
+	}
+	if profile.TelegramID != matchedRec.TelegramID {
+		return domain.UserProfile{}, "", fmt.Errorf("%w: passkey belongs to a different Telegram account", domain.ErrUnauthorized)
 	}
 	_ = s.Passkeys.UpdatePasskeyAfterLogin(ctx, matchedRec.CredentialID, cred.Authenticator.SignCount, cred.Flags.BackupState, time.Now().UTC())
-	return s.MintUnlockToken(matchedRec.TelegramID, "pk:"+matchedRec.CredentialID)
+	token, err := s.issueToken(profile)
+	if err != nil {
+		return domain.UserProfile{}, "", err
+	}
+	if s.Nodes != nil {
+		if _, err := s.Nodes.EnsureRoot(ctx); err != nil {
+			return domain.UserProfile{}, "", err
+		}
+	}
+	return profile, token, nil
 }

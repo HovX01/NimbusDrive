@@ -115,8 +115,8 @@ func (s *Server) Router() http.Handler {
 		r.Get("/share/{token}", s.shareInfo)
 		r.Get("/share/{token}/download", s.shareDownload)
 		r.With(statusLimiter.middleware).Get("/setup/status", s.setupStatus)
-		// Passkey/TOTP unlock login — intentionally outside the access-key
-		// gate: a verified ceremony mints the unlock token that replaces it.
+		// Passkey login is passwordless (mints a full session). TOTP login
+		// enforces the access-key first-factor check inside its handler.
 		r.With(loginLimiter.middleware).Post("/auth/passkey/options", s.passkeyLoginOptions)
 		r.With(loginLimiter.middleware).Post("/auth/passkey/verify", s.passkeyLoginVerify)
 		r.With(loginLimiter.middleware).Post("/auth/totp/verify", s.totpLoginVerify)
@@ -318,8 +318,8 @@ func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
 	// Deliberately minimal for unauthenticated callers: whether a Telegram
 	// session is authorized (and whether an API key exists) is not
 	// disclosed pre-login. The UI discovers authorization by trying
-	// /auth/me and then /auth/resume. passkey/totp availability stays —
-	// the unlock screen needs it to offer those methods.
+	// /auth/me and then /auth/resume. passkey availability stays for the
+	// login screen; totp_available remains in the status shape for clients.
 	configured, _, err := s.svc.SetupStatus(r.Context())
 	if err != nil {
 		writeErr(w, err)
@@ -416,6 +416,15 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, domain.ErrUnauthorized)
 		return
 	}
+	// Gate-only callers (access key / gate cookie without a session) must
+	// finish TOTP via /auth/totp/verify before getting a session when the
+	// current account has an authenticator enabled.
+	if !s.validSessionToken(r) {
+		if profile, err := s.svc.Me(r.Context()); err == nil && s.svc.TOTPEnabledFor(r.Context(), profile.TelegramID) {
+			writeErr(w, fmt.Errorf("%w: authenticator code required", domain.ErrUnauthorized))
+			return
+		}
+	}
 	profile, token, err := s.svc.ResumeSession(r.Context())
 	if err != nil {
 		writeErr(w, err)
@@ -433,6 +442,12 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
 // cookie, so the raw access secret is no longer stored client-side.
 func (s *Server) accessCheck(w http.ResponseWriter, r *http.Request) {
 	header := strings.TrimSpace(r.Header.Get("X-Nimbus-Access"))
+	// An explicitly presented header must be valid on its own: never let an
+	// unrelated cookie rescue a wrong typed access key.
+	if header != "" && !secureEqual(s.accessSecret, header) && !s.svc.IsAccessUnlockToken(header, s.accessSecret) {
+		writeErr(w, fmt.Errorf("%w: invalid access key (X-Nimbus-Access)", domain.ErrUnauthorized))
+		return
+	}
 	presented := header
 	fromCookie := false
 	if presented == "" {
@@ -447,11 +462,17 @@ func (s *Server) accessCheck(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.setGateCookie(w, r, token, s.svc.UnlockTTL())
-	case !fromCookie && (s.svc.IsUnlockToken(presented, r.Context()) || s.svc.IsAccessUnlockToken(presented, s.accessSecret)):
+	case !fromCookie && s.svc.IsAccessUnlockToken(presented, s.accessSecret):
 		// One-time migration of a legacy localStorage unlock token.
 		s.setGateCookie(w, r, presented, s.svc.UnlockTTL())
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	totpRequired := false
+	if !s.validSessionToken(r) {
+		if profile, err := s.svc.Me(r.Context()); err == nil {
+			totpRequired = s.svc.TOTPEnabledFor(r.Context(), profile.TelegramID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "totp_required": totpRequired})
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
@@ -1091,16 +1112,16 @@ func (s *Server) accessRequired(next http.Handler) http.Handler {
 }
 
 // gateCredentialValid accepts the deployment access secret itself (API
-// clients) or a signed gate unlock token from the access key, passkey, or
-// TOTP factor. Raw secrets in old cookies remain accepted for migration;
-// accessCheck exchanges them for signed tokens on the next page load.
+// clients) or a signed gate unlock token minted from the access key. Raw
+// secrets in old cookies remain accepted for migration; accessCheck exchanges
+// them for signed tokens on the next page load. Passkey/TOTP logins mint real
+// session tokens instead of gate-bypass tokens.
 func (s *Server) gateCredentialValid(got string, r *http.Request) bool {
 	if got == "" {
 		return false
 	}
 	return secureEqual(s.accessSecret, got) ||
-		s.svc.IsAccessUnlockToken(got, s.accessSecret) ||
-		s.svc.IsUnlockToken(got, r.Context())
+		s.svc.IsAccessUnlockToken(got, s.accessSecret)
 }
 
 // gateSatisfied reports whether the request passes the deployment gate via
@@ -1115,6 +1136,12 @@ func (s *Server) gateSatisfied(r *http.Request) bool {
 	if got := gateCookieValue(r); s.gateCredentialValid(got, r) {
 		return true
 	}
+	return s.validSessionToken(r)
+}
+
+// validSessionToken reports whether the request carries a valid session JWT
+// (header or cookie) bound to the currently authorized Telegram account.
+func (s *Server) validSessionToken(r *http.Request) bool {
 	if tok, _ := bearerTokenFrom(r); tok != "" {
 		if claims, err := s.svc.ParseToken(tok); err == nil && claims.TelegramID != 0 {
 			// Bind gate access to the currently authorized Telegram account,

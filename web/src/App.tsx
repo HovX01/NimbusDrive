@@ -71,10 +71,9 @@ type ConfirmState = {
 };
 
 export default function App() {
-  const [accessKeyRequired, setAccessKeyRequired] = useState(true);
   const [passkeyAvailable, setPasskeyAvailable] = useState(false);
-  const [totpAvailable, setTotpAvailable] = useState(false);
   const [accessReady, setAccessReady] = useState(false);
+  const [totpStage, setTotpStage] = useState(false);
   const [accessChecked, setAccessChecked] = useState(false);
   const [accessDraft, setAccessDraft] = useState("");
   const [token, setToken] = useState<string | null>(() => {
@@ -168,9 +167,7 @@ export default function App() {
         const s = await setupStatus();
         if (cancelled) return;
         const required = s.access_key_required !== false;
-        setAccessKeyRequired(required);
         setPasskeyAvailable(Boolean(s.passkey_available));
-        setTotpAvailable(Boolean(s.totp_available));
         if (!required) {
           setAccessReady(true);
           setAccessChecked(true);
@@ -183,10 +180,15 @@ export default function App() {
         // probe validates whatever cookie is already there.
         const legacy = fromUrl ?? getAccessKey();
         try {
-          await validateAccessKey(legacy ?? "");
+          const r = await validateAccessKey(legacy ?? "");
           if (cancelled) return;
           if (legacy) clearAccessKey();
-          setAccessReady(true);
+          if (r.totp_required) {
+            // Access key passed (or gate cookie valid), TOTP still required.
+            setTotpStage(true);
+          } else {
+            setAccessReady(true);
+          }
           setAccessChecked(true);
         } catch (e) {
           if (cancelled) return;
@@ -223,6 +225,7 @@ export default function App() {
         try {
           const u = await me(SESSION_MARKER);
           if (cancelled) return;
+          setTotpStage(false);
           setToken(SESSION_MARKER);
           setUser(u);
           return;
@@ -235,11 +238,19 @@ export default function App() {
         try {
           const r = await resumeSession();
           if (cancelled) return;
+          setTotpStage(false);
           setToken(SESSION_MARKER);
           setUser(r.user);
         } catch (e) {
           if (isAccessKeyError((e as Error).message)) throw e;
-          /* not signed in — LoginScreen renders */
+          if ((e as Error).message.toLowerCase().includes("authenticator code required")) {
+            // Gate passed, but TOTP is still needed for a session.
+            if (!cancelled) {
+              setTotpStage(true);
+              setAccessReady(false);
+            }
+          }
+          /* otherwise not signed in — LoginScreen renders */
         }
       } catch (e) {
         if (!cancelled) {
@@ -294,12 +305,19 @@ export default function App() {
     setBusy(true);
     try {
       // Server copies the validated secret into the HttpOnly gate cookie.
-      await validateAccessKey(accessDraft);
+      const r = await validateAccessKey(accessDraft);
       clearAccessKey();
-      setAccessReady(true);
       setAccessDraft("");
+      if (r.totp_required) {
+        // Second factor next — do not enter the app or call /auth/resume yet.
+        setTotpStage(true);
+      } else {
+        setTotpStage(false);
+        setAccessReady(true);
+      }
     } catch (e) {
       clearAccessKey();
+      setTotpStage(false);
       setAccessReady(false);
       setError((e as Error).message);
     } finally {
@@ -311,7 +329,10 @@ export default function App() {
     setError("");
     setBusy(true);
     try {
-      await loginWithPasskey();
+      const r = await loginWithPasskey();
+      setTotpStage(false);
+      setToken(SESSION_MARKER);
+      setUser(r.user);
       setAccessReady(true);
     } catch (e) {
       setError((e as Error).message);
@@ -324,10 +345,16 @@ export default function App() {
     setError("");
     setBusy(true);
     try {
-      await unlockWithTOTP(code);
+      const r = await unlockWithTOTP(code);
+      setTotpStage(false);
+      setToken(SESSION_MARKER);
+      setUser(r.user);
       setAccessReady(true);
     } catch (e) {
-      setError((e as Error).message);
+      const msg = (e as Error).message;
+      // Access key / gate cookie rejected or expired: restart at access key.
+      if (isAccessKeyError(msg)) setTotpStage(false);
+      setError(msg);
     } finally {
       setBusy(false);
     }
@@ -877,11 +904,10 @@ export default function App() {
         value={accessDraft}
         busy={busy}
         error={error}
+        totpStep={totpStage}
         onChange={setAccessDraft}
         onSubmit={onUnlockAccess}
-        showAdvanced={accessKeyRequired}
         showPasskey={passkeyAvailable && passkeySupported()}
-        showTotp={totpAvailable}
         onPasskey={onUnlockWithPasskey}
         onTotp={onUnlockWithTOTP}
       />

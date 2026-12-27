@@ -8,18 +8,21 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/gotd/log/logslog"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	"github.com/vrc/nimbus/internal/domain"
 )
 
@@ -159,6 +162,12 @@ func (c *Client) startLocked(parent context.Context) error {
 		// cannot shrink them and only burns CPU while adding framing to every
 		// 512 KiB RPC.
 		CompressThreshold: -1,
+		// Surface gotd warnings (slow writes, pool/media-only dial fallback,
+		// connection restarts) which are dropped by default (Nop logger).
+		Logger: logslog.New(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))),
+		Middlewares: []telegram.Middleware{
+			telegram.MiddlewareFunc(uploadTelemetryMiddleware),
+		},
 	})
 	c.client = client
 	c.upload = nil
@@ -528,7 +537,7 @@ func (c *Client) UploadPart(ctx context.Context, channelID int64, partNo int, na
 	if err != nil {
 		return 0, uploadRateLimit(err)
 	}
-	updates, err := api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+	updates, err := sendMediaWithRetry(ctx, api, &tg.MessagesSendMediaRequest{
 		Peer: &tg.InputPeerChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash},
 		Media: &tg.InputMediaUploadedDocument{
 			ForceFile: true,
@@ -540,9 +549,9 @@ func (c *Client) UploadPart(ctx context.Context, channelID int64, partNo int, na
 		},
 		Message:  fmt.Sprintf("nimbus-part:%d", partNo),
 		RandomID: newRandomID(),
-	})
+	}, filename)
 	if err != nil {
-		return 0, uploadRateLimit(err)
+		return 0, err
 	}
 	return messageIDFromUpdates(updates)
 }
@@ -585,18 +594,60 @@ func (c *Client) UploadDocument(ctx context.Context, channelID int64, name, capt
 	if caption != "" {
 		req.Message = caption
 	}
-	updates, err := api.MessagesSendMedia(ctx, req)
+	updates, err := sendMediaWithRetry(ctx, api, req, name)
 	if err != nil {
-		return 0, uploadRateLimit(err)
+		return 0, err
 	}
 	return messageIDFromUpdates(updates)
 }
 
-func logUpload(name string, size int64, started time.Time, err error) {
-	elapsed := time.Since(started)
-	if size < 10<<20 && elapsed < 5*time.Second {
+const maxSendMediaAttempts = 5
+
+// sendMediaWithRetry retries messages.sendMedia on FLOOD_WAIT using the
+// already-uploaded file reference and the same random ID. Re-uploading the
+// whole chunk after a send-media flood wait wastes the entire upload; keeping
+// the same random ID makes the retry safe against duplicates.
+func sendMediaWithRetry(ctx context.Context, api *tg.Client, req *tg.MessagesSendMediaRequest, name string) (tg.UpdatesClass, error) {
+	for attempt := 1; ; attempt++ {
+		sendStarted := time.Now()
+		updates, err := api.MessagesSendMedia(ctx, req)
+		logSendMedia(name, sendStarted, err)
+		if err == nil {
+			return updates, nil
+		}
+		delay, ok := tgerr.AsFloodWait(err)
+		if !ok {
+			return nil, err
+		}
+		if attempt >= maxSendMediaAttempts {
+			// Do not wrap the flood-wait error: callers treat a rate-limit
+			// result as permission to re-upload from byte zero, which would
+			// discard the parts already saved on Telegram.
+			return nil, fmt.Errorf("send media %s: flood wait after %d attempts: %v", name, attempt, err)
+		}
+		wait := delay + time.Second
+		log.Printf("telegram sendMedia %s: FLOOD_WAIT %s, retrying uploaded file in %s (attempt %d/%d)", name, delay, wait, attempt+1, maxSendMediaAttempts)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func logSendMedia(name string, started time.Time, err error) {
+	elapsed := time.Since(started).Round(time.Millisecond)
+	if err != nil {
+		log.Printf("telegram sendMedia %s: failed after %s: %v", name, elapsed, err)
 		return
 	}
+	log.Printf("telegram sendMedia %s: %s", name, elapsed)
+}
+
+func logUpload(name string, size int64, started time.Time, err error) {
+	elapsed := time.Since(started)
 	if err != nil {
 		log.Printf("telegram upload %s: failed after %s: %v", name, elapsed.Round(time.Millisecond), err)
 		return
@@ -605,7 +656,7 @@ func logUpload(name string, size int64, started time.Time, err error) {
 	if elapsed > 0 {
 		rate = float64(size) / elapsed.Seconds() / (1 << 20)
 	}
-	log.Printf("telegram upload %s: %.1f MiB in %s (%.1f MiB/s)", name, float64(size)/(1<<20), elapsed.Round(time.Millisecond), rate)
+	log.Printf("telegram upload %s: %.1f MiB in %s (%.2f MiB/s)", name, float64(size)/(1<<20), elapsed.Round(time.Millisecond), rate)
 }
 
 func newRandomID() int64 {

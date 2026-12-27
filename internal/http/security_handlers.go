@@ -79,7 +79,7 @@ func decodeCredentialVerify(w http.ResponseWriter, r *http.Request) (credentialV
 	return body, true
 }
 
-// --- public (outside the access-key gate): passkey / TOTP unlock login ---
+// --- login endpoints: passkey (passwordless session) and TOTP (second factor) ---
 
 func (s *Server) passkeyLoginOptions(w http.ResponseWriter, r *http.Request) {
 	options, challengeID, err := s.svc.BeginPasskeyLogin(webAuthnContext(r))
@@ -95,16 +95,23 @@ func (s *Server) passkeyLoginVerify(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	token, err := s.svc.FinishPasskeyLogin(r.Context(), webAuthnContext(r), body.ChallengeID, body.Credential)
+	profile, token, err := s.svc.FinishPasskeyLogin(r.Context(), webAuthnContext(r), body.ChallengeID, body.Credential)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	s.alertLoginSuccess(r, app.LoginMethodPasskey)
-	s.writeUnlockSuccess(w, r, token)
+	s.setAccessGateCookie(w, r)
+	s.writeAuthSuccess(w, r, profile, token)
 }
 
 func (s *Server) totpLoginVerify(w http.ResponseWriter, r *http.Request) {
+	// TOTP is a second factor, never a standalone login: require a verified
+	// access key (raw secret or signed access-key gate token) first.
+	if !s.totpAccessKeyAllowed(r) {
+		writeErr(w, fmt.Errorf("%w: valid access key required before TOTP verification", domain.ErrUnauthorized))
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var body struct {
 		Code string `json:"code"`
@@ -113,25 +120,43 @@ func (s *Server) totpLoginVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, fmt.Errorf("%w: code required", domain.ErrValidation))
 		return
 	}
-	token, err := s.svc.VerifyTOTPUnlock(r.Context(), body.Code, clientIP(r))
+	profile, token, err := s.svc.VerifyTOTPLogin(r.Context(), body.Code, clientIP(r))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	s.alertLoginSuccess(r, app.LoginMethodTOTP)
-	s.writeUnlockSuccess(w, r, token)
+	s.setAccessGateCookie(w, r)
+	s.writeAuthSuccess(w, r, profile, token)
 }
 
-// writeUnlockSuccess delivers a gate unlock token like writeAuthSuccess:
-// HttpOnly gate cookie only on X-Nimbus-Session opt-in (web UI), unlock_token
-// in the body otherwise (programmatic clients).
-func (s *Server) writeUnlockSuccess(w http.ResponseWriter, r *http.Request, token string) {
-	if wantsCookieSession(r) {
-		s.setGateCookie(w, r, token, s.svc.UnlockTTL())
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+// totpAccessKeyAllowed accepts the raw access secret or an access-key gate
+// token in X-Nimbus-Access, or the HttpOnly gate cookie for same-origin
+// browser requests. A wrong header never falls back to cookies, and
+// passkey/TOTP tokens or plain session cookies do not count as the access key.
+func (s *Server) totpAccessKeyAllowed(r *http.Request) bool {
+	if !s.requireAccessKey {
+		return true
+	}
+	isAccessToken := func(v string) bool {
+		return secureEqual(s.accessSecret, v) || s.svc.IsAccessUnlockToken(v, s.accessSecret)
+	}
+	if h := strings.TrimSpace(r.Header.Get("X-Nimbus-Access")); h != "" {
+		return isAccessToken(h)
+	}
+	if c := gateCookieValue(r); c != "" && isAccessToken(c) {
+		return s.sameOriginRequest(r)
+	}
+	return false
+}
+
+func (s *Server) setAccessGateCookie(w http.ResponseWriter, r *http.Request) {
+	if !wantsCookieSession(r) || s.accessSecret == "" {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"unlock_token": token})
+	if tok, err := s.svc.MintAccessUnlockToken(s.accessSecret); err == nil {
+		s.setGateCookie(w, r, tok, s.svc.UnlockTTL())
+	}
 }
 
 // rotateSessionCookie re-issues the browser session after a security-factor

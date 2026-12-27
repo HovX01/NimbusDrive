@@ -328,32 +328,45 @@ func (s *Services) totpResetAttempts(ip string) {
 	s.totpGlobalAttempts = nil
 }
 
-// VerifyTOTPUnlock validates a gate code and returns an unlock token.
+// VerifyTOTPLogin validates a second-factor code for the server's currently
+// authorized Telegram account and returns a full session (profile + session
+// JWT). Callers must have already verified the access key.
 // Codes are single-use (step must exceed the last consumed step) and
 // failures are rate-limited per client IP (5 per 10 minutes → 10 min lock)
 // plus a global cap across all IPs (10 failures → 10 min lock) to stop
 // distributed guessing.
-func (s *Services) VerifyTOTPUnlock(ctx context.Context, code, clientIP string) (string, error) {
-	if s.TOTP == nil {
-		return "", domain.ErrNotConfigured
+func (s *Services) VerifyTOTPLogin(ctx context.Context, code, clientIP string) (domain.UserProfile, string, error) {
+	if s.TOTP == nil || s.TG == nil {
+		return domain.UserProfile{}, "", domain.ErrNotConfigured
 	}
 	if s.totpLocked(clientIP) {
-		return "", fmt.Errorf("%w: too many attempts — try again later", domain.ErrUnauthorized)
+		return domain.UserProfile{}, "", fmt.Errorf("%w: too many attempts — try again later", domain.ErrUnauthorized)
 	}
-	cfg, err := s.TOTP.GetFirstTOTP(ctx)
+	ok, err := s.TG.IsAuthorized(ctx)
+	if err != nil {
+		return domain.UserProfile{}, "", err
+	}
+	if !ok {
+		return domain.UserProfile{}, "", domain.ErrNotAuthenticated
+	}
+	profile, err := s.TG.CurrentUser(ctx)
+	if err != nil {
+		return domain.UserProfile{}, "", err
+	}
+	cfg, err := s.TOTP.GetTOTP(ctx, profile.TelegramID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
-			return "", fmt.Errorf("%w: authenticator not enabled", domain.ErrValidation)
+			return domain.UserProfile{}, "", fmt.Errorf("%w: authenticator not enabled for this account", domain.ErrValidation)
 		}
-		return "", err
+		return domain.UserProfile{}, "", err
 	}
-	fail := func(err error) (string, error) {
+	fail := func(err error) (domain.UserProfile, string, error) {
 		s.totpRecordFailure(clientIP)
-		return "", err
+		return domain.UserProfile{}, "", err
 	}
 	secret, err := s.decryptTOTPSecret(cfg.SecretEnc)
 	if err != nil {
-		return "", err
+		return domain.UserProfile{}, "", err
 	}
 	step := totpStepFor(secret, code, time.Now())
 	if step < 0 || step <= cfg.LastStep {
@@ -363,8 +376,17 @@ func (s *Services) VerifyTOTPUnlock(ctx context.Context, code, clientIP string) 
 		if errors.Is(err, domain.ErrConflict) {
 			return fail(fmt.Errorf("%w: invalid authenticator code", domain.ErrUnauthorized))
 		}
-		return "", err
+		return domain.UserProfile{}, "", err
 	}
 	s.totpResetAttempts(clientIP)
-	return s.MintUnlockToken(cfg.TelegramID, "totp:"+cfg.CreatedAt.UTC().Format(time.RFC3339Nano))
+	token, err := s.issueToken(profile)
+	if err != nil {
+		return domain.UserProfile{}, "", err
+	}
+	if s.Nodes != nil {
+		if _, err := s.Nodes.EnsureRoot(ctx); err != nil {
+			return domain.UserProfile{}, "", err
+		}
+	}
+	return profile, token, nil
 }

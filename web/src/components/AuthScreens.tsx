@@ -6,7 +6,6 @@ import { Button } from "./ui/button";
 import { CardContent, CardDescription, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
-import { Skeleton } from "./ui/skeleton";
 
 function AuthShell({ children }: { children: React.ReactNode }) {
   return (
@@ -102,9 +101,8 @@ type AccessProps = {
   value: string;
   busy: boolean;
   error: string;
-  showAdvanced?: boolean;
+  totpStep?: boolean;
   showPasskey?: boolean;
-  showTotp?: boolean;
   onChange: (v: string) => void;
   onSubmit: () => void;
   onPasskey?: () => void;
@@ -113,14 +111,47 @@ type AccessProps = {
 
 export function AccessKeyScreen(props: AccessProps) {
   const [totpCode, setTotpCode] = useState("");
-  if (!props.showAdvanced) {
+  const passkeyButton = props.showPasskey && props.onPasskey && (
+    <Button variant="outline" className="h-10" disabled={props.busy} onClick={props.onPasskey}>
+      <Fingerprint className="h-4 w-4" />
+      Sign in with passkey
+    </Button>
+  );
+
+  if (props.totpStep) {
     return (
       <AuthShell>
-        <div className="grid gap-2.5 pt-2">
-          <Skeleton className="h-5 w-2/3" />
-          <Skeleton className="h-4 w-1/2" />
-          <Skeleton className="mt-2 h-10 w-full" />
+        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20">
+          <Timer className="h-5 w-5" />
         </div>
+        <div>
+          <CardTitle className="font-display text-2xl font-extrabold tracking-tight">Two-factor verification</CardTitle>
+          <CardDescription className="mt-2 leading-relaxed">
+            Access key accepted. Enter the 6-digit code from your authenticator app to finish signing in.
+          </CardDescription>
+        </div>
+        <CardContent className="grid gap-3.5 p-0 pt-1">
+          <div className="grid gap-1.5">
+            <Label htmlFor="totp-code">Authenticator code</Label>
+            <Input
+              id="totp-code"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              placeholder="6-digit code"
+              value={totpCode}
+              autoFocus
+              onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && totpCode.length === 6) props.onTotp?.(totpCode);
+              }}
+            />
+          </div>
+          <Button className="h-10" disabled={props.busy || totpCode.length !== 6} onClick={() => props.onTotp?.(totpCode)}>
+            {props.busy ? "Verifying…" : "Verify and sign in"}
+          </Button>
+          {passkeyButton}
+          {props.error && <AuthError message={props.error} />}
+        </CardContent>
       </AuthShell>
     );
   }
@@ -133,18 +164,13 @@ export function AccessKeyScreen(props: AccessProps) {
       <div>
         <CardTitle className="font-display text-2xl font-extrabold tracking-tight">Welcome back</CardTitle>
         <CardDescription className="mt-2 leading-relaxed">
-          For private servers, the key lives in{" "}
+          {props.showPasskey && props.onPasskey
+            ? "Enter your server access key, or sign in instantly with a passkey (no access key or authenticator code needed). The key lives in "
+            : "For private servers, the key lives in "}{" "}
           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground">
             data/access.secret
           </code>{" "}
           on the server.
-          <span className="mt-1 block">
-            On mobile, append{" "}
-            <code className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground">
-              ?access=…
-            </code>{" "}
-            to the URL.
-          </span>
         </CardDescription>
       </div>
       <CardContent className="grid gap-3.5 p-0 pt-1">
@@ -164,43 +190,9 @@ export function AccessKeyScreen(props: AccessProps) {
           />
         </div>
         <Button className="h-10" disabled={props.busy || !props.value.trim()} onClick={props.onSubmit}>
-          {props.busy ? "Unlocking…" : "Unlock Nimbus"}
+          {props.busy ? "Unlocking…" : "Continue"}
         </Button>
-        {props.showPasskey && props.onPasskey && (
-          <Button variant="outline" className="h-10" disabled={props.busy} onClick={props.onPasskey}>
-            <Fingerprint className="h-4 w-4" />
-            Sign in with passkey
-          </Button>
-        )}
-        {props.showTotp && props.onTotp && (
-          <div className="grid gap-2 border-t border-border/70 pt-4">
-            <Label htmlFor="totp-code">Authenticator code</Label>
-            <div className="flex gap-2">
-              <Input
-                id="totp-code"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                placeholder="6-digit code"
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && totpCode.length === 6) props.onTotp?.(totpCode);
-                }}
-              />
-              <Button
-                variant="outline"
-                disabled={props.busy || totpCode.length !== 6}
-                onClick={() => props.onTotp?.(totpCode)}
-              >
-                <Timer className="h-4 w-4" />
-                Verify
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Enabled a passkey or authenticator in Settings? Use it here instead of the access key.
-            </p>
-          </div>
-        )}
+        {passkeyButton}
         {props.error && <AuthError message={props.error} />}
       </CardContent>
     </AuthShell>

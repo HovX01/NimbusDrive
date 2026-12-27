@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/base32"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -59,9 +60,22 @@ func (f *fakeTOTPRepo) HasTOTP(_ context.Context) (bool, error) {
 	return f.cfg.SecretEnc != "", nil
 }
 
+type fakeTOTPAuth struct {
+	domain.TelegramAuth
+	id int64
+}
+
+func (f fakeTOTPAuth) IsAuthorized(context.Context) (bool, error) { return f.id != 0, nil }
+func (f fakeTOTPAuth) CurrentUser(context.Context) (domain.UserProfile, error) {
+	if f.id == 0 {
+		return domain.UserProfile{}, domain.ErrNotAuthenticated
+	}
+	return domain.UserProfile{TelegramID: f.id, Username: "vault"}, nil
+}
+
 func TestTOTPEnrollUnlockReplayAndLockout(t *testing.T) {
 	repo := &fakeTOTPRepo{}
-	svc := &Services{JWTSecret: []byte("test-jwt-secret-for-totp"), JWTTTL: time.Hour, TOTP: repo}
+	svc := &Services{JWTSecret: []byte("test-jwt-secret-for-totp"), JWTTTL: time.Hour, TOTP: repo, TG: fakeTOTPAuth{id: 42}}
 	ctx := context.Background()
 	profile := domain.UserProfile{TelegramID: 42, Username: "vault"}
 
@@ -85,29 +99,30 @@ func TestTOTPEnrollUnlockReplayAndLockout(t *testing.T) {
 		t.Fatal("secret must be stored encrypted, not plaintext")
 	}
 
-	// Fresh code at the next step unlocks and yields a gate-only token.
+	// Fresh code at the next step yields a full session token for the account.
 	nextCode := hotpCode(secret, nowStep+1)
-	token, err := svc.VerifyTOTPUnlock(ctx, nextCode, "203.0.113.1")
+	gotProfile, token, err := svc.VerifyTOTPLogin(ctx, nextCode, "203.0.113.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !svc.IsUnlockToken(token) {
-		t.Fatal("expected valid unlock token")
+	if gotProfile.TelegramID != 42 {
+		t.Fatalf("profile telegram_id = %d, want 42", gotProfile.TelegramID)
 	}
-	if _, err := svc.ParseToken(token); err == nil {
-		t.Fatal("unlock token must not parse as a session token")
+	claims, err := svc.ParseToken(token)
+	if err != nil || claims.TelegramID != 42 {
+		t.Fatalf("session token parse = (%+v, %v), want telegram_id 42", claims, err)
 	}
 	// Replay of the consumed step is rejected.
-	if _, err := svc.VerifyTOTPUnlock(ctx, nextCode, "203.0.113.1"); err == nil {
+	if _, _, err := svc.VerifyTOTPLogin(ctx, nextCode, "203.0.113.1"); err == nil {
 		t.Fatal("replayed code accepted")
 	}
 
 	// Five failures lock the IP out.
 	for i := 0; i < 5; i++ {
-		_, _ = svc.VerifyTOTPUnlock(ctx, "000000", "198.51.100.9")
+		_, _, _ = svc.VerifyTOTPLogin(ctx, "000000", "198.51.100.9")
 	}
 	freshCode := hotpCode(secret, uint64(time.Now().Unix()/30)+1)
-	if _, err := svc.VerifyTOTPUnlock(ctx, freshCode, "198.51.100.9"); err == nil {
+	if _, _, err := svc.VerifyTOTPLogin(ctx, freshCode, "198.51.100.9"); err == nil {
 		t.Fatal("locked-out IP accepted")
 	}
 
@@ -120,9 +135,28 @@ func TestTOTPEnrollUnlockReplayAndLockout(t *testing.T) {
 	}
 }
 
+func TestTOTPLoginRequiresAuthorizedTelegram(t *testing.T) {
+	repo := &fakeTOTPRepo{}
+	svc := &Services{JWTSecret: []byte("test-jwt-secret-for-totp"), JWTTTL: time.Hour, TOTP: repo, TG: fakeTOTPAuth{}}
+	ctx := context.Background()
+	profile := domain.UserProfile{TelegramID: 42, Username: "vault"}
+	challengeID, secretB32, _, err := svc.BeginTOTPEnrollment(ctx, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, _ := base32.StdEncoding.DecodeString(secretB32)
+	nowStep := uint64(time.Now().Unix() / 30)
+	if err := svc.ConfirmTOTPEnrollment(ctx, profile, challengeID, hotpCode(secret, nowStep)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.VerifyTOTPLogin(ctx, hotpCode(secret, nowStep+1), "203.0.113.1"); !errors.Is(err, domain.ErrNotAuthenticated) {
+		t.Fatalf("err = %v, want ErrNotAuthenticated", err)
+	}
+}
+
 func TestTOTPGlobalFailureCapAcrossIPs(t *testing.T) {
 	repo := &fakeTOTPRepo{}
-	svc := &Services{JWTSecret: []byte("test-jwt-secret-for-totp"), JWTTTL: time.Hour, TOTP: repo}
+	svc := &Services{JWTSecret: []byte("test-jwt-secret-for-totp"), JWTTTL: time.Hour, TOTP: repo, TG: fakeTOTPAuth{id: 42}}
 	ctx := context.Background()
 	profile := domain.UserProfile{TelegramID: 42, Username: "vault"}
 
@@ -143,12 +177,12 @@ func TestTOTPGlobalFailureCapAcrossIPs(t *testing.T) {
 	// still trip the global cap and block a fresh IP from trying a valid code.
 	for i := 0; i < totpGlobalMaxFailures; i++ {
 		ip := fmt.Sprintf("198.51.100.%d", i+1)
-		if _, err := svc.VerifyTOTPUnlock(ctx, "bad", ip); err == nil {
+		if _, _, err := svc.VerifyTOTPLogin(ctx, "bad", ip); err == nil {
 			t.Fatalf("failure %d unexpectedly accepted", i+1)
 		}
 	}
 	freshCode := hotpCode(secret, nowStep+1)
-	if _, err := svc.VerifyTOTPUnlock(ctx, freshCode, "203.0.113.50"); err == nil {
+	if _, _, err := svc.VerifyTOTPLogin(ctx, freshCode, "203.0.113.50"); err == nil {
 		t.Fatal("fresh IP accepted while global TOTP lockout active")
 	}
 }
@@ -165,8 +199,9 @@ func TestAccessUnlockTokenBoundToSecret(t *testing.T) {
 	if svc.IsAccessUnlockToken(token, "access-secret-2") {
 		t.Fatal("token accepted for a different access secret")
 	}
-	if svc.IsUnlockToken(token) {
-		t.Fatal("access unlock token accepted as a passkey/TOTP unlock token")
+	other := &Services{JWTSecret: []byte("wrong-secret"), JWTTTL: time.Hour}
+	if other.IsAccessUnlockToken(token, "access-secret-1") {
+		t.Fatal("token accepted under wrong signing secret")
 	}
 	if _, err := svc.ParseToken(token); err == nil {
 		t.Fatal("access unlock token accepted as a session token")
@@ -177,36 +212,11 @@ func TestAccessUnlockTokenBoundToSecret(t *testing.T) {
 	}
 }
 
-func TestUnlockTokenRoundTrip(t *testing.T) {
-	svc := &Services{JWTSecret: []byte("another-secret"), JWTTTL: time.Hour}
-	token, err := svc.MintUnlockToken(7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !svc.IsUnlockToken(token) {
-		t.Fatal("minted unlock token rejected")
-	}
-	other := &Services{JWTSecret: []byte("wrong-secret"), JWTTTL: time.Hour}
-	if other.IsUnlockToken(token) {
-		t.Fatal("token accepted under wrong secret")
-	}
-	session, err := svc.issueToken(domain.UserProfile{TelegramID: 7})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if svc.IsUnlockToken(session) {
-		t.Fatal("session token accepted as unlock token")
-	}
-	if _, err := svc.ParseToken(session); err != nil {
-		t.Fatalf("session token rejected: %v", err)
-	}
-}
-
 func TestUnlockTokenCappedAt24Hours(t *testing.T) {
-	// Even with a 1-week session TTL, the JS-readable gate-unlock token
+	// Even with a 1-week session TTL, the gate-unlock token
 	// must stay short-lived.
 	svc := &Services{JWTSecret: []byte("another-secret"), JWTTTL: 7 * 24 * time.Hour}
-	token, err := svc.MintUnlockToken(7)
+	token, err := svc.MintAccessUnlockToken("access-secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,12 +264,12 @@ func TestRevokeTokenInvalidatesSessionOnly(t *testing.T) {
 	// Revoking garbage / unlock tokens is a no-op, not a panic, and unlock
 	// tokens are never consumed by the session revocation path.
 	svc.RevokeToken("not-a-jwt")
-	unlock, err := svc.MintUnlockToken(7)
+	unlock, err := svc.MintAccessUnlockToken("access-secret")
 	if err != nil {
 		t.Fatal(err)
 	}
 	svc.RevokeToken(unlock)
-	if !svc.IsUnlockToken(unlock) {
+	if !svc.IsAccessUnlockToken(unlock, "access-secret") {
 		t.Fatal("unlock token consumed by session revocation")
 	}
 }

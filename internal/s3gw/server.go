@@ -568,6 +568,10 @@ func (s *Server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 	w.WriteHeader(http.StatusOK)
 }
 
+// s3CompleteTimeout bounds a detached CompleteMultipartUpload Telegram
+// upload after the client/proxy has disconnected.
+const s3CompleteTimeout = time.Hour
+
 func (s *Server) completeMultipart(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {
 	up, err := s.multipart.getForObject(uploadID, s.cred.namespaceKey(), bucket, key)
 	if err != nil {
@@ -592,7 +596,15 @@ func (s *Server) completeMultipart(w http.ResponseWriter, r *http.Request, bucke
 	if up.ContentType != "" {
 		contentType = up.ContentType
 	}
-	node, err := s.storeObject(r.Context(), bucket, key, contentType, reader)
+	// reader streams staged part files from local disk (not r.Body), so keep
+	// the Telegram upload and DB publish running even if the S3 client or a
+	// reverse proxy times out CompleteMultipartUpload and disconnects.
+	// Otherwise cancellation aborts the upload and rollbackUpload deletes
+	// already-uploaded Telegram parts, forcing every retry to start from zero.
+	// A concurrent client retry sees 409 OperationAborted until this finishes.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), s3CompleteTimeout)
+	defer cancel()
+	node, err := s.storeObject(ctx, bucket, key, contentType, reader)
 	if err != nil {
 		writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 		return

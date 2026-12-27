@@ -73,26 +73,18 @@ export async function setupStatus() {
   }>(await fetch(`${API}/api/v1/setup/status`));
 }
 
-export async function validateAccessKey(key: string) {
+export async function validateAccessKey(key: string): Promise<{ totp_required?: boolean }> {
   // Probe the gate-only endpoint: it validates the key without minting a
   // session token or firing a #LOGIN alert (probing via /auth/resume made
   // every page load/refresh count as a new login). Presenting the access
   // secret in the header makes the server copy it into the HttpOnly gate
   // cookie; with no key presented, an existing gate/session cookie is
-  // what gets validated.
+  // what gets validated. Returns totp_required when the second factor is
+  // still needed before a session can be issued.
   const res = await fetch(`${API}/api/v1/auth/access-check`, {
     headers: key ? { "X-Nimbus-Access": key.trim() } : {},
   });
-  // Only a 401 carrying the access-key message means the key was rejected.
-  if (res.status === 401) {
-    const body = await res.json().catch(() => ({}));
-    const msg = body?.error?.message ?? "";
-    if (msg.toLowerCase().includes("access key")) {
-      throw new Error(msg);
-    }
-    return;
-  }
-  await res.json().catch(() => ({}));
+  return parse<{ totp_required?: boolean }>(res);
 }
 
 export async function setupTelegram(apiId: number, apiHash: string) {
@@ -139,7 +131,7 @@ export async function signIn(body: {
   );
 }
 
-// --- Passkey (WebAuthn) + TOTP unlock login ---
+// --- Passkey (WebAuthn) passwordless sign-in + TOTP second factor ---
 // These replace the access-key gate only; Telegram sign-in stays unchanged.
 
 export type PasskeyInfo = {
@@ -216,7 +208,7 @@ function unwrapOptions(options: unknown): Record<string, any> {
   return (obj.publicKey ?? obj) as Record<string, any>;
 }
 
-export async function loginWithPasskey(): Promise<void> {
+export async function loginWithPasskey(): Promise<{ user: User }> {
   if (!passkeySupported()) throw new Error("Passkeys are not supported in this browser.");
   const begin = await parse<{ challenge_id: string; options: unknown }>(
     await fetch(`${API}/api/v1/auth/passkey/options`, { method: "POST" }),
@@ -235,9 +227,9 @@ export async function loginWithPasskey(): Promise<void> {
     },
   } as unknown as CredentialRequestOptions)) as PublicKeyCredential | null;
   if (!assertion) throw new Error("Passkey sign-in was cancelled.");
-  // Cookie opt-in: the unlock token is set as the HttpOnly gate cookie,
-  // never returned to (or stored by) page scripts.
-  await parse<{ status: string }>(
+  // Passwordless sign-in: cookie opt-in delivers the session JWT only as
+  // the HttpOnly session cookie; body carries the user profile.
+  return parse<{ user: User }>(
     await fetch(`${API}/api/v1/auth/passkey/verify`, {
       method: "POST",
       headers: { ...cookieSessionHeaders, "Content-Type": "application/json" },
@@ -246,8 +238,9 @@ export async function loginWithPasskey(): Promise<void> {
   );
 }
 
-export async function unlockWithTOTP(code: string): Promise<void> {
-  await parse<{ status: string }>(
+export async function unlockWithTOTP(code: string): Promise<{ user: User }> {
+  // Second factor: requires the access-key gate cookie (or X-Nimbus-Access).
+  return parse<{ user: User }>(
     await fetch(`${API}/api/v1/auth/totp/verify`, {
       method: "POST",
       headers: { ...cookieSessionHeaders, "Content-Type": "application/json" },

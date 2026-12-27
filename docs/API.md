@@ -77,10 +77,11 @@ and is additionally bound to the authorized Telegram account.
 `GET /api/v1/auth/access-check` (inside the access-key gate) validates an
 access key without minting a session token or alerting — the UI probes it
 on load instead of using `/auth/resume`. Presenting the access secret (or
-a legacy unlock token) exchanges it for a signed, revocable gate token
+an access-key unlock token) exchanges it for a signed, revocable gate token
 (≤24h) in the HttpOnly gate cookie; the raw access secret is never stored
 in the cookie. Older raw-secret gate cookies are migrated on the next
-check.
+check. The response includes `totp_required`: `true` when the authorized
+Telegram account has TOTP enabled and the caller has no valid session yet.
 
 Login-adjacent endpoints are rate-limited per client IP (passkey/TOTP
 ceremonies, send-code, sign-in: 10/min; access-check: 30/min; returns
@@ -88,22 +89,31 @@ ceremonies, send-code, sign-in: 10/min; access-check: 30/min; returns
 at startup. `GET /setup/status` is intentionally minimal pre-auth
 (`configured`, `access_key_required`, `passkey_available`, `totp_available`).
 
-### Passkey / TOTP unlock (alternative to the access key)
+### Passkey sign-in and TOTP second factor
 
 After signing in once, enable a passkey and/or an authenticator-app (TOTP)
-code in **Settings → Security**. On later visits you can unlock the
-access-key gate with either instead of pasting `access.secret`; Telegram
-sign-in itself is unchanged (the existing Telegram session still resumes).
-A successful passkey/TOTP verification returns a short-lived (≤24h)
-`unlock_token` JWT — send it as `X-Nimbus-Access` in place of the access
-secret. It satisfies only the gate; it is not an API session token. With
-`X-Nimbus-Session: cookie` (the web UI) the token is instead set as the
-HttpOnly `nimbus_gate` cookie and omitted from the body.
+code in **Settings → Security**.
+
+- **Passkey sign-in is passwordless.** A verified assertion for a credential
+  belonging to the server's currently authorized Telegram account issues a
+  full session immediately — no access key and no TOTP code afterward.
+- **TOTP is a second factor, never a standalone login.** `/auth/totp/verify`
+  requires a verified access key first: the raw secret or a signed access-key
+  gate token in `X-Nimbus-Access`, or the HttpOnly `nimbus_gate` access-key
+  cookie on a same-origin browser request (`Origin` required). Once verified,
+  it issues a full session just like sign-in.
+
+Both endpoints deliver the session like `/auth/sign-in`: `{ user, token }` in
+the body by default, or the HttpOnly `nimbus_session` cookie (and a signed
+access-key `nimbus_gate` cookie) with `X-Nimbus-Session: cookie`. `/auth/resume`
+no longer converts a gate-only credential into a session when TOTP is enabled
+for the current account — it returns `401` (`authenticator code required`)
+until `/auth/totp/verify` completes.
 
 ```http
 POST /api/v1/auth/passkey/options   -> { challenge_id, options }
-POST /api/v1/auth/passkey/verify    -> { unlock_token }   (or HttpOnly gate cookie)
-POST /api/v1/auth/totp/verify       -> { unlock_token }   # { "code": "123456" }
+POST /api/v1/auth/passkey/verify    -> { user, token }   (or HttpOnly session cookie)
+POST /api/v1/auth/totp/verify       -> { user, token }   # { "code": "123456" }, access key required first
 ```
 
 Passkeys require a WebAuthn secure context (HTTPS or localhost). TOTP codes
@@ -569,10 +579,10 @@ A pre-import safety copy of the live database is written to `/data/import-backup
 | POST | `/api/v1/setup/telegram` | Set api_id / api_hash |
 | POST | `/api/v1/auth/send-code` | Start phone login |
 | POST | `/api/v1/auth/sign-in` | Submit OTP code |
-| POST | `/api/v1/auth/resume` | Session → JWT |
-| POST | `/api/v1/auth/passkey/options` | Public — start passkey unlock |
-| POST | `/api/v1/auth/passkey/verify` | Finish passkey unlock → `unlock_token` |
-| POST | `/api/v1/auth/totp/verify` | TOTP code → `unlock_token` |
+| POST | `/api/v1/auth/resume` | Session → JWT (gate-only callers blocked when TOTP enabled) |
+| POST | `/api/v1/auth/passkey/options` | Public — start passwordless passkey login |
+| POST | `/api/v1/auth/passkey/verify` | Public — passkey assertion → `{user, token}` (or session cookie) |
+| POST | `/api/v1/auth/totp/verify` | TOTP `{code}` after valid access key → `{user, token}` (or session cookie) |
 | GET | `/api/v1/auth/security` | Passkeys + TOTP status (JWT) |
 | POST | `/api/v1/auth/passkeys/options` | Start passkey registration (JWT) |
 | POST | `/api/v1/auth/passkeys/verify` | Finish passkey registration (JWT) |
@@ -592,7 +602,7 @@ A pre-import safety copy of the live database is written to `/data/import-backup
 | PATCH | `/api/v1/settings/ip-guard/{id}` | Set allow/block and/or label (JWT) |
 | DELETE | `/api/v1/settings/ip-guard/{id}` | Remove entry — a returning IP is reported again (JWT) |
 
-**IP guard:** new client IPs calling `/api/v1/*` (except public `/share/*`) are stored as `pending` and reported once to the owner's Telegram (configured in Settings → Security: storage channel by default, Saved Messages, bot chat, or custom chat ID; a configured bot/custom destination is never rerouted to storage). `NIMBUS_IP_GUARD_MODE=monitor` (default) lets pending IPs keep working until the owner blocks them; `enforce` returns `403 {"error":{"code":"ip_not_allowed"}}` for anything not whitelisted (loopback and `NIMBUS_IP_ALLOWLIST` always pass); blocked IPs get `ip_blocked`. Forwarded headers are honored only from `NIMBUS_TRUSTED_PROXIES` peers (default loopback + private ranges, which includes Coolify's private proxy network — leave the variable unset on Coolify; if Settings → Security shows a `172.x`/`10.x` address as your current IP, your list is too narrow). Successful logins additionally send a `#LOGIN` Telegram alert (same destination) with the client IP, method (Telegram sign-in, session resume, passkey, or TOTP unlock), time, location/ASN, and user agent — throttled to one per IP per 5 minutes, never for loopback, and disabled when the IP guard mode is `off`.
+**IP guard:** new client IPs calling `/api/v1/*` (except public `/share/*`) are stored as `pending` and reported once to the owner's Telegram (configured in Settings → Security: storage channel by default, Saved Messages, bot chat, or custom chat ID; a configured bot/custom destination is never rerouted to storage). `NIMBUS_IP_GUARD_MODE=monitor` (default) lets pending IPs keep working until the owner blocks them; `enforce` returns `403 {"error":{"code":"ip_not_allowed"}}` for anything not whitelisted (loopback and `NIMBUS_IP_ALLOWLIST` always pass); blocked IPs get `ip_blocked`. Forwarded headers are honored only from `NIMBUS_TRUSTED_PROXIES` peers (default loopback + private ranges, which includes Coolify's private proxy network — leave the variable unset on Coolify; if Settings → Security shows a `172.x`/`10.x` address as your current IP, your list is too narrow). Successful logins additionally send a `#LOGIN` Telegram alert (same destination) with the client IP, method (Telegram sign-in, session resume, passkey, or TOTP sign-in), time, location/ASN, and user agent — throttled to one per IP per 5 minutes, never for loopback, and disabled when the IP guard mode is `off`.
 
 ---
 
