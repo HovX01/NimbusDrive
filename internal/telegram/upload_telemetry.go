@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -41,7 +42,7 @@ func uploadTelemetryMiddleware(next tg.Invoker) telegram.InvokeFunc {
 			if d, ok := tgerr.AsFloodWait(err); ok {
 				if now.Sub(lastFloodLog) >= 5*time.Second {
 					lastFloodLog = now
-					log.Printf("telegram RPC %s: FLOOD_WAIT %s (gotd sleeps inside uploader worker; in_flight=%d)", method, d, inFlight.Load())
+					log.Print(floodWaitLogMessage(method, d, err, inFlight.Load()))
 				}
 			} else if isPart && ctx.Err() == nil && now.Sub(lastErrLog) >= 5*time.Second {
 				lastErrLog = now
@@ -55,4 +56,13 @@ func uploadTelemetryMiddleware(next tg.Invoker) telegram.InvokeFunc {
 		}
 		return err
 	}
+}
+
+// floodWaitLogMessage distinguishes Telegram's non-Premium upload throttle
+// (FLOOD_PREMIUM_WAIT) from ordinary transient FLOOD_WAIT errors.
+func floodWaitLogMessage(method string, delay time.Duration, err error, inFlight int64) string {
+	if _, ok := tgerr.AsType(err, tgerr.ErrPremiumFloodWait); ok {
+		return fmt.Sprintf("telegram RPC %s: FLOOD_PREMIUM_WAIT %s (Telegram caps upload speed for non-Premium accounts after heavy upload volume; gotd retries inside uploader worker; in_flight=%d)", method, delay, inFlight)
+	}
+	return fmt.Sprintf("telegram RPC %s: FLOOD_WAIT %s (gotd sleeps inside uploader worker; in_flight=%d)", method, delay, inFlight)
 }
