@@ -27,8 +27,21 @@ func NewBotAPI(apiURL, token, chatID string) *BotAPIClient {
 		apiURL: strings.TrimRight(apiURL, "/"),
 		token:  token,
 		chatID: chatID,
-		http:   &http.Client{},
+		http:   &http.Client{Transport: newBotAPITransport()},
 	}
+}
+
+// newBotAPITransport keeps enough idle connections for many simultaneous
+// uploads; the default transport only retains two idle connections per host.
+func newBotAPITransport() http.RoundTripper {
+	t, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Transport{MaxIdleConns: 128, MaxIdleConnsPerHost: 64}
+	}
+	t = t.Clone()
+	t.MaxIdleConns = 128
+	t.MaxIdleConnsPerHost = 64
+	return t
 }
 
 func (b *BotAPIClient) botURL(method string) string {

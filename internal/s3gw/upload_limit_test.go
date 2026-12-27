@@ -38,7 +38,7 @@ func (b *blockedUploads) UploadPart(ctx context.Context, channelID int64, partNo
 	}
 }
 
-func TestGatewaySharesS3SlotsWhileWebKeepsWorkers(t *testing.T) {
+func TestGatewayHandlesSimultaneousS3UploadsWhileWebKeepsWorkers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	svc, ts, _ := newTestServer(t)
@@ -46,7 +46,7 @@ func TestGatewaySharesS3SlotsWhileWebKeepsWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	blobs := &blockedUploads{
-		BlobStore: svc.Blobs, s3: make(chan time.Time, 6), web: make(chan time.Time, 3), release: make(chan struct{}),
+		BlobStore: svc.Blobs, s3: make(chan time.Time, 6), web: make(chan time.Time, 4), release: make(chan struct{}),
 	}
 	var once sync.Once
 	release := func() { once.Do(func() { close(blobs.release) }) }
@@ -62,33 +62,28 @@ func TestGatewaySharesS3SlotsWhileWebKeepsWorkers(t *testing.T) {
 			done <- err
 		}()
 	}
-	var previous time.Time
-	for range 2 {
+	for range 6 {
 		select {
-		case at := <-blobs.s3:
-			if !previous.IsZero() && at.Sub(previous) < 950*time.Millisecond {
-				t.Fatal("simultaneous backups bypassed shared pacing")
-			}
-			previous = at
+		case <-blobs.s3:
 		case <-ctx.Done():
-			t.Fatal("S3 upload did not reach Telegram")
+			t.Fatal("simultaneous S3 uploads were serialized")
 		}
 	}
-	select {
-	case <-blobs.s3:
-		t.Fatal("more than two S3 chunks reached Telegram")
-	case <-time.After(100 * time.Millisecond):
-	}
 	go func() {
-		_, err := svc.Upload(ctx, rootID, "web.txt", "text/plain", strings.NewReader("wwwwww"), 6)
+		_, err := svc.Upload(ctx, rootID, "web.txt", "text/plain", strings.NewReader("wwwwwwww"), 8)
 		done <- err
 	}()
 	for range 3 {
 		select {
 		case <-blobs.web:
 		case <-ctx.Done():
-			t.Fatal("S3 queue blocked web workers")
+			t.Fatal("S3 uploads blocked web workers")
 		}
+	}
+	select {
+	case <-blobs.web:
+		t.Fatal("web upload exceeded UploadWorkers")
+	case <-time.After(100 * time.Millisecond):
 	}
 	release()
 	for range 7 {

@@ -10,29 +10,16 @@ import (
 	"github.com/vrc/nimbus/internal/domain"
 )
 
-// shortcut: limits are per Nimbus process; share a limiter if replicas use the same Telegram account.
-type s3UploadLimiter struct {
-	once    sync.Once
-	slots   chan struct{}
+const maxUploadChunkAttempts = 5
+
+// uploadChunkReader reads upload chunks into bounded buffers. Each in-flight
+// upload holds one chunk; concurrent S3/WebDAV requests therefore use memory
+// proportional to the number of simultaneous requests.
+type uploadChunkReader struct {
 	buffers sync.Pool
-	mu      sync.Mutex
-	next    time.Time
 }
 
-func (l *s3UploadLimiter) acquire(ctx context.Context) (func(), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	l.once.Do(func() { l.slots = make(chan struct{}, 2) })
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case l.slots <- struct{}{}:
-		return func() { <-l.slots }, nil
-	}
-}
-
-func (l *s3UploadLimiter) readChunk(r io.Reader, chunkSize int) ([]byte, func(), error) {
+func (l *uploadChunkReader) readChunk(r io.Reader, chunkSize int) ([]byte, func(), error) {
 	if remaining, ok := remainingReaderBytes(r); ok {
 		return l.readKnownChunk(r, chunkSize, remaining)
 	}
@@ -57,7 +44,7 @@ func (l *s3UploadLimiter) readChunk(r io.Reader, chunkSize int) ([]byte, func(),
 	return (*buf)[:n], func() { l.buffers.Put(buf) }, err
 }
 
-func (l *s3UploadLimiter) getChunkBuffer(chunkSize int) *[]byte {
+func (l *uploadChunkReader) getChunkBuffer(chunkSize int) *[]byte {
 	buf, _ := l.buffers.Get().(*[]byte)
 	if buf == nil || cap(*buf) != chunkSize {
 		b := make([]byte, chunkSize)
@@ -92,7 +79,7 @@ func remainingReaderBytes(r io.Reader) (int64, bool) {
 	return end - cur, true
 }
 
-func (l *s3UploadLimiter) readKnownChunk(r io.Reader, chunkSize int, remaining int64) ([]byte, func(), error) {
+func (l *uploadChunkReader) readKnownChunk(r io.Reader, chunkSize int, remaining int64) ([]byte, func(), error) {
 	if remaining <= 0 {
 		return nil, nil, nil
 	}
@@ -131,40 +118,20 @@ func (l *s3UploadLimiter) readKnownChunk(r io.Reader, chunkSize int, remaining i
 	return buf[:n], recycle, err
 }
 
-func (l *s3UploadLimiter) wait(ctx context.Context) error {
-	for {
+func waitUploadRetry(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (s *Services) uploadChunk(ctx context.Context, channelID int64, partNo int, name string, chunk []byte) (int, error) {
+	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return err
-		}
-		l.mu.Lock()
-		delay := time.Until(l.next)
-		if delay <= 0 {
-			l.next = time.Now().Add(time.Second)
-			l.mu.Unlock()
-			return nil
-		}
-		l.mu.Unlock()
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
-
-func (l *s3UploadLimiter) pause(delay time.Duration) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if until := time.Now().Add(delay + time.Second); until.After(l.next) {
-		l.next = until
-	}
-}
-
-func (s *Services) uploadS3Part(ctx context.Context, channelID int64, partNo int, name string, chunk []byte) (int, error) {
-	for attempt := 0; ; attempt++ {
-		if err := s.s3Uploads.wait(ctx); err != nil {
 			return 0, err
 		}
 		// Recreate the reader for every attempt: streaming encryption consumes
@@ -175,13 +142,22 @@ func (s *Services) uploadS3Part(ctx context.Context, channelID int64, partNo int
 			return 0, err
 		}
 		id, uploadErr := s.Blobs.UploadPart(ctx, channelID, partNo, name, payload, size)
+		if uploadErr == nil {
+			return id, nil
+		}
 		var limited *domain.RateLimitError
 		if !errors.As(uploadErr, &limited) {
 			return id, uploadErr
 		}
-		s.s3Uploads.pause(limited.RetryAfter)
-		if attempt == 4 {
+		if attempt == maxUploadChunkAttempts {
 			return 0, uploadErr
+		}
+		delay := limited.RetryAfter
+		if delay <= 0 {
+			delay = time.Second
+		}
+		if err := waitUploadRetry(ctx, delay); err != nil {
+			return 0, err
 		}
 	}
 }

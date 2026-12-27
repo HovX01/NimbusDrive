@@ -61,7 +61,7 @@ type Services struct {
 	IPGuard *IPGuard
 
 	retentionMu sync.Mutex
-	s3Uploads   s3UploadLimiter
+	chunkReader uploadChunkReader
 
 	fetchOnce sync.Once
 	fetchJobs *fetchHub
@@ -635,10 +635,12 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 		workers = 3
 	}
 	if !dedup {
+		// S3/WebDAV requests upload one chunk at a time each and run
+		// concurrently; UploadWorkers only applies to web uploads.
 		workers = 1
 	}
 
-	finalParts, finalTotal, streamedHash, err := s.uploadParts(ctx, channelID, node.ID, reader, chunkSize, workers, contentHash == "", !dedup)
+	finalParts, finalTotal, streamedHash, err := s.uploadParts(ctx, channelID, node.ID, reader, chunkSize, workers, contentHash == "")
 	if err != nil {
 		return domain.Node{}, err
 	}
@@ -679,7 +681,7 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 // reads when hash is true. It rolls back anything it uploaded on failure and
 // returns parts sorted by part number. Streaming means the total size is
 // unconstrained — only the reader length limits it.
-func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID string, r io.Reader, chunkSize, workers int, hash, s3 bool) ([]domain.FilePart, int64, string, error) {
+func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID string, r io.Reader, chunkSize, workers int, hash bool) ([]domain.FilePart, int64, string, error) {
 	// Leave room for the encrypted stream framing so each uploaded part stays
 	// within the configured chunk size even when Services is built directly.
 	chunkSize = s.uploadChunkSize(chunkSize)
@@ -701,21 +703,12 @@ func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID stri
 			return nil, 0, "", errors.Join(g.Wait(), gctx.Err(), s.rollbackUpload(ctx, nodeID, snapshotParts(&mu, &parts)))
 		case sem <- struct{}{}:
 		}
-		release := func() {}
-		if s3 {
-			var err error
-			release, err = s.s3Uploads.acquire(gctx)
-			if err != nil {
-				<-sem
-				return nil, 0, "", errors.Join(err, g.Wait(), s.rollbackUpload(ctx, nodeID, snapshotParts(&mu, &parts)))
-			}
-		}
 		// Read only what exists. Preallocating CHUNK_SIZE here is what made a
 		// 500 KiB object reserve hundreds of MiB under the old 200 MiB default.
 		var chunk []byte
 		var recycle func()
 		var readErr error
-		chunk, recycle, readErr = s.s3Uploads.readChunk(r, chunkSize)
+		chunk, recycle, readErr = s.chunkReader.readChunk(r, chunkSize)
 		if len(chunk) > 0 {
 			chunkLen := len(chunk)
 			if hash {
@@ -729,7 +722,6 @@ func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID stri
 
 			g.Go(func() error {
 				defer func() { <-sem }()
-				defer release()
 				uploaded := false
 				if recycle != nil {
 					defer func() {
@@ -740,17 +732,7 @@ func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID stri
 						}
 					}()
 				}
-				var msgID int
-				var upErr error
-				if s3 {
-					msgID, upErr = s.uploadS3Part(gctx, channelID, pn, nodeID, chunk)
-				} else {
-					payload, payloadSize, err := s.partUploadReader(chunk)
-					if err != nil {
-						return err
-					}
-					msgID, upErr = s.Blobs.UploadPart(gctx, channelID, pn, nodeID, payload, payloadSize)
-				}
+				msgID, upErr := s.uploadChunk(gctx, channelID, pn, nodeID, chunk)
 				if upErr != nil {
 					return upErr
 				}
@@ -768,7 +750,6 @@ func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID stri
 				return nil
 			})
 		} else {
-			release()
 			<-sem
 		}
 		if readErr != nil {

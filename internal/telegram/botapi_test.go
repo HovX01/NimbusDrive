@@ -252,6 +252,53 @@ func TestBotAPIUploadDocumentStreamsRequestBody(t *testing.T) {
 	}
 }
 
+func TestBotAPIManySimultaneousUploads(t *testing.T) {
+	const n = 8
+	started := make(chan struct{}, n)
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("read body: %v", err)
+			return
+		}
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"ok":true,"result":{"message_id":1}}`)
+	}))
+	defer srv.Close()
+	defer open()
+
+	client := NewBotAPI(srv.URL, "token", "123")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, n)
+	for i := range n {
+		go func() {
+			_, err := client.UploadPart(ctx, 0, i, "backup", strings.NewReader("data"), 4)
+			done <- err
+		}()
+	}
+	for range n {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("simultaneous Bot API uploads were serialized")
+		}
+	}
+	open()
+	for range n {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestBotAPIUploadDocumentRateLimitHeaderFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)

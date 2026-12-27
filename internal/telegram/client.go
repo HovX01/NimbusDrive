@@ -24,6 +24,14 @@ import (
 const storageChannelTitle = "Nimbus Storage"
 const storageChannelAbout = "nimbus-cloud-storage"
 
+const (
+	// gotd's pooled uploader sends one part per connection. Keep extra
+	// connections so simultaneous S3/WebDAV chunks do not queue behind one
+	// upload, while limiting each upload to 8 in-flight parts (4 MiB).
+	uploadPoolSize = 16
+	uploadThreads  = 8
+)
+
 // Client owns a single long-lived MTProto connection (Telegram-Drive runner pattern).
 type Client struct {
 	apiID   int
@@ -37,6 +45,7 @@ type Client struct {
 	ready    chan struct{}
 	runErr   error
 	api      *tg.Client
+	upload   *uploader.Uploader
 	self     *tg.User
 	channel  *tg.Channel
 	channels map[int64]*tg.Channel
@@ -110,6 +119,7 @@ func (c *Client) Configure(ctx context.Context, apiID int, apiHash string) error
 	c.apiHash = apiHash
 	c.client = nil
 	c.api = nil
+	c.upload = nil
 	c.self = nil
 	c.channel = nil
 	c.channels = make(map[int64]*tg.Channel)
@@ -141,8 +151,10 @@ func (c *Client) startLocked(parent context.Context) error {
 
 	client := telegram.NewClient(c.apiID, c.apiHash, telegram.Options{
 		SessionStorage: storage,
+		UploadPoolSize: uploadPoolSize,
 	})
 	c.client = client
+	c.upload = nil
 	c.mu.Unlock()
 
 	errCh := make(chan error, 1)
@@ -202,6 +214,7 @@ func (c *Client) Stop() {
 	c.cancel = nil
 	c.client = nil
 	c.api = nil
+	c.upload = nil
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -231,12 +244,16 @@ func (c *Client) waitAPI(ctx context.Context) (*tg.Client, error) {
 // transport flood limit on the primary session.
 func (c *Client) uploader() (*uploader.Uploader, error) {
 	c.mu.Lock()
-	client := c.client
-	c.mu.Unlock()
-	if client == nil {
+	defer c.mu.Unlock()
+	if c.client == nil {
 		return nil, fmt.Errorf("telegram api not ready")
 	}
-	return client.Uploader().WithPartSize(uploader.MaximumPartSize), nil
+	if c.upload == nil {
+		c.upload = c.client.Uploader().
+			WithPartSize(uploader.MaximumPartSize).
+			WithThreads(uploadThreads)
+	}
+	return c.upload, nil
 }
 
 func (c *Client) cacheSelf(ctx context.Context) error {

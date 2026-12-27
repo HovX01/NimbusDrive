@@ -174,7 +174,7 @@ func TestUploadPartsEncryptsAtRestAndReadsBack(t *testing.T) {
 	blobs := newEncryptingTestBlobs()
 	svc := &Services{Blobs: blobs, Encryption: enc, ChunkSize: 4}
 
-	parts, total, hash, err := svc.uploadParts(ctx, 1, "node-1", strings.NewReader("hello world"), 4, 3, true, false)
+	parts, total, hash, err := svc.uploadParts(ctx, 1, "node-1", strings.NewReader("hello world"), 4, 3, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestUploadPartsKeepsEncryptedPayloadWithinChunkSize(t *testing.T) {
 	svc := &Services{Blobs: blobs, Encryption: enc, ChunkSize: chunkSize}
 	content := bytes.Repeat([]byte("01234567"), 300)
 
-	parts, total, _, err := svc.uploadParts(ctx, 1, "node-enc", bytes.NewReader(content), chunkSize, 1, true, false)
+	parts, total, _, err := svc.uploadParts(ctx, 1, "node-enc", bytes.NewReader(content), chunkSize, 1, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestUploadPartsUsesStreamingVersion2Envelope(t *testing.T) {
 	svc := &Services{Blobs: blobs, Encryption: enc, ChunkSize: 8 << 20}
 	content := bytes.Repeat([]byte("0123456789abcdef"), (2<<20+123)/16+1)[:2<<20+123]
 
-	parts, total, _, err := svc.uploadParts(ctx, 1, "node-v2", bytes.NewReader(content), svc.ChunkSize, 2, true, false)
+	parts, total, _, err := svc.uploadParts(ctx, 1, "node-v2", bytes.NewReader(content), svc.ChunkSize, 2, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestDownloadPartStreamsVersion2FramesAndSupportsRanges(t *testing.T) {
 	}
 }
 
-func TestS3RateLimitRetryReplaysEncryptedStream(t *testing.T) {
+func TestUploadChunkRateLimitRetryReplaysEncryptedStream(t *testing.T) {
 	enc := testEncryptor(t)
 	plain := []byte("encrypted backup chunk")
 	attempts := 0
@@ -424,7 +424,7 @@ func TestS3RateLimitRetryReplaysEncryptedStream(t *testing.T) {
 			return 42, nil
 		}},
 	}
-	id, err := svc.uploadS3Part(context.Background(), 1, 0, "backup", plain)
+	id, err := svc.uploadChunk(context.Background(), 1, 0, "backup", plain)
 	if err != nil || id != 42 || attempts != 2 {
 		t.Fatalf("id=%d err=%v attempts=%d", id, err, attempts)
 	}

@@ -52,7 +52,7 @@ func main() {
 	}
 	defer store.Close()
 	log.Printf("database ready in %s", time.Since(dbStart).Round(time.Millisecond))
-	log.Printf("telegram chunk size: %d bytes (%d MiB), upload workers: %d", cfg.ChunkSize, cfg.ChunkSize>>20, cfg.UploadWorkers)
+	log.Printf("telegram chunk size: %d bytes (%d MiB), web upload workers: %d", cfg.ChunkSize, cfg.ChunkSize>>20, cfg.UploadWorkers)
 	if encryptor != nil {
 		log.Println("file encryption: AES-256-GCM enabled for new uploads and backups (existing plaintext data remains readable)")
 	} else {
