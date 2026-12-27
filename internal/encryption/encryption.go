@@ -15,9 +15,9 @@ import (
 //	magic "NIMBUS-ENC-PART" | version (1) | nonce (12) | ciphertext | tag (16)
 //
 // Version 2 is the chunked stream format in stream.go used for database
-// backups and large S3 objects. Both share the magic prefix, so encrypted
-// blobs remain distinguishable from legacy plaintext and old version 1 data
-// keeps working without a schema migration.
+// backups, S3 backup objects, and new file parts. Both share the magic prefix,
+// so encrypted blobs remain distinguishable from legacy plaintext and old
+// version 1 data keeps working without a schema migration.
 const (
 	Magic      = "NIMBUS-ENC-PART"
 	Version    = byte(1)

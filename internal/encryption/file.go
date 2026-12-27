@@ -111,8 +111,7 @@ func (e *Encryptor) decryptStreamTo(r io.Reader, dst io.Writer, envelopeSize int
 		return fmt.Errorf("%w: unsupported stream version %d", ErrCorrupt, header[len(Magic)])
 	}
 	chunkSize := int64(binary.BigEndian.Uint32(header[streamChunkSizeOffset:streamPlainSizeOffset]))
-	const maxChunkSize = 64 << 20
-	if chunkSize <= 0 || chunkSize > maxChunkSize {
+	if chunkSize <= 0 || chunkSize > maxStreamChunkSize {
 		return fmt.Errorf("%w: invalid stream chunk size %d", ErrCorrupt, chunkSize)
 	}
 	plainSizeRaw := binary.BigEndian.Uint64(header[streamPlainSizeOffset:])
@@ -136,7 +135,8 @@ func (e *Encryptor) decryptStreamTo(r io.Reader, dst io.Writer, envelopeSize int
 	remaining := plainSize
 	var frameLenBuf [streamFrameHeaderSize]byte
 	var frameBuf []byte
-	var plainBuf []byte
+	var nonce [NonceSize]byte
+	var aad [streamAADSize]byte
 	for index := int64(0); index < chunks; index++ {
 		if _, err := io.ReadFull(r, frameLenBuf[:]); err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -166,16 +166,11 @@ func (e *Encryptor) decryptStreamTo(r io.Reader, dst io.Writer, envelopeSize int
 			}
 			return err
 		}
-		var nonce [NonceSize]byte
 		copy(nonce[:streamNoncePrefixSize], prefix)
 		binary.BigEndian.PutUint32(nonce[streamNoncePrefixSize:], uint32(index))
-		var aad [streamAADSize]byte
 		copy(aad[:], header)
 		binary.BigEndian.PutUint64(aad[StreamHeaderSize:], uint64(index))
-		if int64(cap(plainBuf)) < expectedPlain {
-			plainBuf = make([]byte, 0, expectedPlain)
-		}
-		plain, err := e.aead.Open(plainBuf[:0], nonce[:], frameBuf, aad[:])
+		plain, err := e.aead.Open(frameBuf[:0], nonce[:], frameBuf, aad[:])
 		if err != nil {
 			return fmt.Errorf("%w: authentication failed (wrong encryption key or damaged data)", ErrCorrupt)
 		}

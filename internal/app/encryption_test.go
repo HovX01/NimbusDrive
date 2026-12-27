@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/encryption"
 	"github.com/vrc/nimbus/internal/store/sqlite"
 )
 
@@ -277,6 +278,158 @@ func TestUploadPartsKeepsEncryptedPayloadWithinChunkSize(t *testing.T) {
 	}
 	if !bytes.Equal(out.Bytes(), content) {
 		t.Fatal("decrypted parts do not match uploaded content")
+	}
+}
+
+func TestUploadPartsUsesStreamingVersion2Envelope(t *testing.T) {
+	ctx := context.Background()
+	enc := testEncryptor(t)
+	blobs := newEncryptingTestBlobs()
+	svc := &Services{Blobs: blobs, Encryption: enc, ChunkSize: 8 << 20}
+	content := bytes.Repeat([]byte("0123456789abcdef"), (2<<20+123)/16+1)[:2<<20+123]
+
+	parts, total, _, err := svc.uploadParts(ctx, 1, "node-v2", bytes.NewReader(content), svc.ChunkSize, 2, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != int64(len(content)) || len(parts) != 1 {
+		t.Fatalf("total=%d parts=%d, want %d in 1 part", total, len(parts), len(content))
+	}
+	stored := blobs.stored[parts[0].MessageID]
+	if len(stored) <= len(partMagicString) || stored[len(partMagicString)] != partStreamVersion {
+		t.Fatalf("stored part version = %v, want stream version %d", stored[len(partMagicString):], partStreamVersion)
+	}
+	plain, err := enc.Decrypt(append([]byte(nil), stored...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(plain, content) {
+		t.Fatal("decrypted stored part does not match uploaded content")
+	}
+	var downloaded bytes.Buffer
+	if err := svc.downloadPart(ctx, parts[0], &downloaded); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(downloaded.Bytes(), content) {
+		t.Fatal("streaming download of uploaded part does not match content")
+	}
+}
+
+type scriptedDownloadBlobs struct {
+	domain.BlobStore
+	write func(io.Writer) error
+}
+
+func (b scriptedDownloadBlobs) DownloadPart(_ context.Context, _ int64, _ int, w io.Writer) error {
+	return b.write(w)
+}
+
+func TestDownloadPartStreamsVersion2FramesAndSupportsRanges(t *testing.T) {
+	ctx := context.Background()
+	enc := testEncryptor(t)
+	const frameSize = 1024
+	plain := bytes.Repeat([]byte("streaming encrypted frames "), 120)
+	reader, _, err := enc.EncryptStreamWithChunkSize(bytes.NewReader(plain), int64(len(plain)), frameSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstFrame := encryption.StreamHeaderSize + 4 + frameSize + partTagSize
+	part := domain.FilePart{ChannelID: 1, MessageID: 1, Size: int64(len(plain))}
+
+	var out bytes.Buffer
+	svc := &Services{
+		Encryption: enc,
+		Blobs: scriptedDownloadBlobs{write: func(w io.Writer) error {
+			if _, err := w.Write(sealed[:firstFrame]); err != nil {
+				return err
+			}
+			if out.Len() != frameSize {
+				return fmt.Errorf("first frame was not streamed: got %d bytes", out.Len())
+			}
+			_, err := w.Write(sealed[firstFrame:])
+			return err
+		}},
+	}
+	if err := svc.downloadPart(ctx, part, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), plain) {
+		t.Fatal("streamed download does not match plaintext")
+	}
+
+	// A range spanning multiple frames decrypts only the requested bytes.
+	out.Reset()
+	rangeBlobs := scriptedDownloadBlobs{write: func(w io.Writer) error {
+		_, err := w.Write(sealed)
+		return err
+	}}
+	svc.Blobs = rangeBlobs
+	if err := svc.writePartSlice(ctx, part, 900, 500, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), plain[900:1400]) {
+		t.Fatal("streamed range download mismatch")
+	}
+
+	// Legacy version 1 encrypted parts still download whole and by range.
+	legacyPlain := []byte("legacy v1 encrypted part content")
+	legacySealed := mustEncrypt(t, enc, legacyPlain)
+	legacyPart := domain.FilePart{ChannelID: 1, MessageID: 77, Size: int64(len(legacyPlain))}
+	legacyBlobs := newEncryptingTestBlobs()
+	legacyBlobs.legacy[77] = legacySealed
+	svc.Blobs = legacyBlobs
+	out.Reset()
+	if err := svc.downloadPart(ctx, legacyPart, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != string(legacyPlain) {
+		t.Fatalf("legacy v1 full read = %q", out.String())
+	}
+	out.Reset()
+	if err := svc.writePartSlice(ctx, legacyPart, 7, 2, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != string(legacyPlain[7:9]) {
+		t.Fatalf("legacy v1 range read = %q", out.String())
+	}
+}
+
+func TestS3RateLimitRetryReplaysEncryptedStream(t *testing.T) {
+	enc := testEncryptor(t)
+	plain := []byte("encrypted backup chunk")
+	attempts := 0
+	var sealed [][]byte
+	svc := &Services{
+		Encryption: enc,
+		Blobs: s3RetryBlobs{upload: func(_ context.Context, r io.Reader) (int, error) {
+			attempts++
+			body, err := io.ReadAll(r)
+			if err != nil {
+				t.Errorf("attempt %d read: %v", attempts, err)
+				return 0, err
+			}
+			got, err := enc.Decrypt(append([]byte(nil), body...))
+			if err != nil || !bytes.Equal(got, plain) {
+				t.Errorf("attempt %d decrypt = %q, %v", attempts, got, err)
+				return 0, fmt.Errorf("bad encrypted attempt: %w", err)
+			}
+			sealed = append(sealed, body)
+			if attempts == 1 {
+				return 0, &domain.RateLimitError{Err: errors.New("rate limited")}
+			}
+			return 42, nil
+		}},
+	}
+	id, err := svc.uploadS3Part(context.Background(), 1, 0, "backup", plain)
+	if err != nil || id != 42 || attempts != 2 {
+		t.Fatalf("id=%d err=%v attempts=%d", id, err, attempts)
+	}
+	if len(sealed) != 2 || bytes.Equal(sealed[0], sealed[1]) {
+		t.Fatal("retry did not generate a fresh encrypted stream")
 	}
 }
 

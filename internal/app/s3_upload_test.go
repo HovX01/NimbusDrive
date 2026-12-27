@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -103,5 +104,50 @@ func TestS3QueuedUploadCancelsAndReleasesSlots(t *testing.T) {
 	defer cancel()
 	if _, err := limiter.acquire(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("third upload bypassed shared limit: %v", err)
+	}
+}
+
+func TestReadChunkSeekableUsesExactBufferForShortReads(t *testing.T) {
+	var limiter s3UploadLimiter
+	payload := []byte("short payload")
+	r := bytes.NewReader(payload)
+	chunk, recycle, err := limiter.readChunk(r, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(chunk) != string(payload) {
+		t.Fatalf("chunk = %q, want %q", chunk, payload)
+	}
+	if cap(chunk) != len(payload) {
+		t.Fatalf("short chunk capacity = %d, want %d (full chunk preallocated)", cap(chunk), len(payload))
+	}
+	if recycle != nil {
+		t.Fatal("short non-pooled chunk should not return a recycle callback")
+	}
+	chunk, recycle, err = limiter.readChunk(r, 1<<20)
+	if err != nil || chunk != nil || recycle != nil {
+		t.Fatalf("end-of-reader chunk=%q recycle=%v err=%v", chunk, recycle != nil, err)
+	}
+}
+
+func TestReadChunkSeekableRespectsOffsetAndPoolsFullChunks(t *testing.T) {
+	var limiter s3UploadLimiter
+	r := bytes.NewReader([]byte("0123456789"))
+	if _, err := r.Seek(2, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	first, recycle, err := limiter.readChunk(r, 4)
+	if err != nil || string(first) != "2345" || recycle == nil {
+		t.Fatalf("first chunk=%q recycle=%v err=%v", first, recycle != nil, err)
+	}
+	recycle()
+	second, recycle, err := limiter.readChunk(r, 4)
+	if err != nil || string(second) != "6789" || recycle == nil {
+		t.Fatalf("second chunk=%q recycle=%v err=%v", second, recycle != nil, err)
+	}
+	recycle()
+	third, recycle, err := limiter.readChunk(r, 4)
+	if err != nil || third != nil || recycle != nil {
+		t.Fatalf("final chunk=%q recycle=%v err=%v", third, recycle != nil, err)
 	}
 }

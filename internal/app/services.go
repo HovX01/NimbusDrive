@@ -2,7 +2,6 @@ package app
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -681,11 +680,9 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 // returns parts sorted by part number. Streaming means the total size is
 // unconstrained — only the reader length limits it.
 func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID string, r io.Reader, chunkSize, workers int, hash, s3 bool) ([]domain.FilePart, int64, string, error) {
-	if s.Encryption != nil && chunkSize > partOverhead {
-		// Leave room for the encrypted envelope so each uploaded part stays
-		// within the configured chunk size even when Services is built directly.
-		chunkSize -= partOverhead
-	}
+	// Leave room for the encrypted stream framing so each uploaded part stays
+	// within the configured chunk size even when Services is built directly.
+	chunkSize = s.uploadChunkSize(chunkSize)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(workers)
 	sem := make(chan struct{}, workers)
@@ -718,62 +715,53 @@ func (s *Services) uploadParts(ctx context.Context, channelID int64, nodeID stri
 		var chunk []byte
 		var recycle func()
 		var readErr error
-		if s3 {
-			chunk, recycle, readErr = s.s3Uploads.readChunk(r, chunkSize)
-		} else {
-			chunk, readErr = io.ReadAll(io.LimitReader(r, int64(chunkSize)))
-		}
+		chunk, recycle, readErr = s.s3Uploads.readChunk(r, chunkSize)
 		if len(chunk) > 0 {
+			chunkLen := len(chunk)
 			if hash {
 				hasher.Write(chunk)
 			}
 			mu.Lock()
 			pn := partNo
 			partNo++
-			total += int64(len(chunk))
+			total += int64(chunkLen)
 			mu.Unlock()
 
 			g.Go(func() error {
 				defer func() { <-sem }()
 				defer release()
+				uploaded := false
 				if recycle != nil {
 					defer func() {
-						if recycle != nil {
+						// Do not reuse a buffer while an early HTTP failure may
+						// still have an in-flight body reader referencing it.
+						if uploaded {
 							recycle()
 						}
 					}()
 				}
-				// Encrypt inside the worker so concurrent chunks encrypt in
-				// parallel instead of serializing the reader loop.
-				payload := chunk
-				if s.Encryption != nil {
-					var encErr error
-					payload, encErr = s.Encryption.Encrypt(chunk)
-					if encErr != nil {
-						return encErr
-					}
-					if recycle != nil {
-						recycle()
-						recycle = nil
-					}
-				}
 				var msgID int
 				var upErr error
 				if s3 {
-					msgID, upErr = s.uploadS3Part(gctx, channelID, pn, nodeID, payload)
+					msgID, upErr = s.uploadS3Part(gctx, channelID, pn, nodeID, chunk)
 				} else {
-					msgID, upErr = s.Blobs.UploadPart(gctx, channelID, pn, nodeID, bytes.NewReader(payload), int64(len(payload)))
+					payload, payloadSize, err := s.partUploadReader(chunk)
+					if err != nil {
+						return err
+					}
+					msgID, upErr = s.Blobs.UploadPart(gctx, channelID, pn, nodeID, payload, payloadSize)
 				}
 				if upErr != nil {
 					return upErr
 				}
+				uploaded = true
 				mu.Lock()
 				parts = append(parts, domain.FilePart{
 					ID:        uuid.NewString(),
 					FileID:    nodeID,
 					PartNo:    pn,
 					MessageID: msgID,
-					Size:      int64(len(chunk)),
+					Size:      int64(chunkLen),
 					ChannelID: channelID,
 				})
 				mu.Unlock()
@@ -929,15 +917,17 @@ func (s *Services) writePartSlice(ctx context.Context, part domain.FilePart, ski
 	if skip == 0 && take == part.Size {
 		return s.downloadPart(ctx, part, w)
 	}
-	data, err := s.readPart(ctx, part)
-	if err != nil {
+	if skip < 0 || take < 0 || skip > part.Size || take > part.Size-skip {
+		return fmt.Errorf("short telegram part: have %d want %d+%d", part.Size, skip, take)
+	}
+	rw := &partRangeWriter{dst: w, start: skip, end: skip + take}
+	if err := s.downloadPart(ctx, part, rw); err != nil {
 		return err
 	}
-	if int64(len(data)) < skip+take {
-		return fmt.Errorf("short telegram part: have %d want %d+%d", len(data), skip, take)
+	if rw.pos < skip+take {
+		return fmt.Errorf("short telegram part: have %d want %d+%d", rw.pos, skip, take)
 	}
-	_, err = w.Write(data[skip : skip+take])
-	return err
+	return nil
 }
 
 func (s *Services) Delete(ctx context.Context, id string) error {
