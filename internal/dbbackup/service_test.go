@@ -405,6 +405,126 @@ func TestListStaysResponsiveDuringUpload(t *testing.T) {
 	}
 }
 
+func waitForBackupStatus(t *testing.T, svc *Service, check func(Status) bool) Status {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := svc.Status()
+		if check(st) {
+			return st
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("backup status condition not met: %+v", svc.Status())
+	return Status{}
+}
+
+func TestStartRunsInBackgroundAndCoalescesTriggers(t *testing.T) {
+	blobs := &blockingBlobs{
+		fakeBlobs: &fakeBlobs{},
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	svc := NewService(t.TempDir(), &fakeDB{data: []byte("db")}, blobs, "nimbus-db-backup", 0)
+
+	st, started, err := svc.Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !started || !st.Running || st.StartedAt.IsZero() {
+		t.Fatalf("first Start = %+v, started=%v", st, started)
+	}
+	select {
+	case <-blobs.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background upload did not start")
+	}
+
+	st, started, err = svc.Start(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started || !st.Running {
+		t.Fatalf("second Start = %+v, started=%v", st, started)
+	}
+
+	close(blobs.release)
+	st = waitForBackupStatus(t, svc, func(st Status) bool { return !st.Running && st.LastEntry != nil })
+	if st.LastError != "" {
+		t.Fatalf("unexpected last error: %q", st.LastError)
+	}
+	if got := blobs.uploadAttempts(); got != 1 {
+		t.Fatalf("upload attempts = %d, want 1", got)
+	}
+	indexed, err := svc.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(indexed) != 1 || indexed[0].Name != st.LastEntry.Name {
+		t.Fatalf("index = %+v, last entry = %+v", indexed, st.LastEntry)
+	}
+}
+
+func TestStartSurvivesCanceledContext(t *testing.T) {
+	blobs := &fakeBlobs{}
+	svc := NewService(t.TempDir(), &fakeDB{data: []byte("db")}, blobs, "nimbus-db-backup", 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, started, err := svc.Start(ctx); err != nil || !started {
+		t.Fatalf("Start = started %v, err %v", started, err)
+	}
+	st := waitForBackupStatus(t, svc, func(st Status) bool { return !st.Running && st.LastEntry != nil })
+	if st.LastError != "" {
+		t.Fatalf("last error = %q", st.LastError)
+	}
+	if got := blobs.uploadAttempts(); got != 1 {
+		t.Fatalf("upload attempts = %d, want 1", got)
+	}
+}
+
+func TestStartRecordsFailureStatus(t *testing.T) {
+	blobs := &fakeBlobs{uploadErr: errors.New("document rejected")}
+	svc := NewService(t.TempDir(), &fakeDB{data: []byte("db")}, blobs, "nimbus-db-backup", 0)
+
+	if _, started, err := svc.Start(context.Background()); err != nil || !started {
+		t.Fatalf("Start = started %v, err %v", started, err)
+	}
+	st := waitForBackupStatus(t, svc, func(st Status) bool { return !st.Running && st.LastError != "" })
+	if !strings.Contains(st.LastError, "document rejected") {
+		t.Fatalf("last error = %q", st.LastError)
+	}
+	if st.LastEntry != nil {
+		t.Fatalf("unexpected last entry: %+v", st.LastEntry)
+	}
+}
+
+func TestRunOnceIfIdleRejectsWhileRunning(t *testing.T) {
+	blobs := &blockingBlobs{
+		fakeBlobs: &fakeBlobs{},
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	svc := NewService(t.TempDir(), &fakeDB{data: []byte("db")}, blobs, "nimbus-db-backup", 0)
+	runDone := make(chan error, 1)
+	go func() {
+		_, err := svc.RunOnce(context.Background())
+		runDone <- err
+	}()
+	select {
+	case <-blobs.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upload did not start")
+	}
+	if _, err := svc.RunOnceIfIdle(context.Background()); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("RunOnceIfIdle error = %v, want ErrAlreadyRunning", err)
+	}
+	close(blobs.release)
+	if err := <-runDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunOnceHasBoundedRunTimeout(t *testing.T) {
 	blobs := &blockingBlobs{
 		fakeBlobs: &fakeBlobs{},

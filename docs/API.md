@@ -410,7 +410,9 @@ For Coolify, the built-in command triggers one backup on demand. It calls the ru
 /app/nimbus backup
 ```
 
-For a task in a separate container, set `NIMBUS_BACKUP_URL` and `NIMBUS_BACKUP_SECRET` (the value in `/data/backup.secret`). For an external trigger, use the authenticated endpoint:
+The command returns as soon as the server accepts the background upload (`202 Accepted`, `status: "started"` or `"already_running"`), so scheduler task timeouts do not interrupt the upload. Use `/app/nimbus backup --wait` to block until the completed backup metadata is returned. If you trigger from Coolify or cron, set `NIMBUS_DB_BACKUP_INTERVAL_HOURS=0` to avoid running both the built-in schedule and an external schedule.
+
+For a task in a separate container, set `NIMBUS_BACKUP_URL` and `NIMBUS_BACKUP_SECRET` (the value in `/data/backup.secret`). For an external trigger, use the authenticated endpoint. Without `async`, it waits and returns the completed backup; with `?async=1`, it starts a background upload and returns immediately:
 
 ```http
 POST /api/v1/backups/telegram
@@ -422,9 +424,13 @@ X-Nimbus-Key: <api-key>
 curl -fsS -X POST "https://your-host/api/v1/backups/telegram" \
   -H "X-Nimbus-Access: $NIMBUS_ACCESS_SECRET" \
   -H "X-Nimbus-Key: $NIMBUS_API_KEY"
+
+curl -fsS -X POST "https://your-host/api/v1/backups/telegram?async=1" \
+  -H "X-Nimbus-Access: $NIMBUS_ACCESS_SECRET" \
+  -H "X-Nimbus-Key: $NIMBUS_API_KEY"
 ```
 
-Response:
+Synchronous response:
 
 ```json
 {
@@ -439,7 +445,20 @@ Response:
 }
 ```
 
-`GET /api/v1/backups/telegram` lists locally indexed backups. Set `NIMBUS_DB_BACKUP_KEEP` to prune older backups (`0` keeps all) and `NIMBUS_DB_BACKUP_INTERVAL_HOURS` to change the automatic interval (`0` disables the scheduler). To restore, import the downloaded `.sqlite` or `.sqlite.enc` snapshot via **Settings → Backup → Import old database** or `/api/v1/backups/import`; encrypted backups decrypt automatically when `NIMBUS_ENCRYPTION_KEY` is set. For full file replacement, decrypt with `/app/nimbus decrypt downloaded.sqlite.enc /tmp/nimbus.db`, stop Nimbus, replace `/data/nimbus.db` with the plaintext snapshot, remove stale `nimbus.db-wal` / `nimbus.db-shm` files, and restart. Encrypted backups require the key. The S3 backup job uses the same key to encrypt its database snapshot, file contents, and manifest (stored with `.enc` suffixes), and marks manifest items `"encrypted": true`.
+Asynchronous response:
+
+```json
+{
+  "status": "started",
+  "running": true,
+  "started_at": "2026-10-25T14:30:00Z",
+  "message": "database backup started in background"
+}
+```
+
+Duplicate asynchronous triggers while a backup is running return `already_running` without queueing another copy; synchronous triggers return `409 Conflict` while one is running.
+
+`GET /api/v1/backups/telegram` lists locally indexed backups and includes a `status` object with `running`, `started_at`, `finished_at`, `last_error`, and `last_entry`. Set `NIMBUS_DB_BACKUP_KEEP` to prune older backups (`0` keeps all) and `NIMBUS_DB_BACKUP_INTERVAL_HOURS` to change the automatic interval (`0` disables the scheduler). To restore, import the downloaded `.sqlite` or `.sqlite.enc` snapshot via **Settings → Backup → Import old database** or `/api/v1/backups/import`; encrypted backups decrypt automatically when `NIMBUS_ENCRYPTION_KEY` is set. For full file replacement, decrypt with `/app/nimbus decrypt downloaded.sqlite.enc /tmp/nimbus.db`, stop Nimbus, replace `/data/nimbus.db` with the plaintext snapshot, remove stale `nimbus.db-wal` / `nimbus.db-shm` files, and restart. Encrypted backups require the key. The S3 backup job uses the same key to encrypt its database snapshot, file contents, and manifest (stored with `.enc` suffixes), and marks manifest items `"encrypted": true`.
 
 ### Trash retention
 

@@ -28,6 +28,10 @@ const (
 	defaultRunTimeout = 2 * time.Hour
 )
 
+// ErrAlreadyRunning is returned by synchronous exclusive triggers when a
+// background or scheduled backup is already in progress.
+var ErrAlreadyRunning = errors.New("database backup already running")
+
 // DatabaseSource creates a consistent SQLite snapshot at path.
 type DatabaseSource interface {
 	SnapshotToFile(ctx context.Context, path string) error
@@ -48,6 +52,16 @@ type indexFile struct {
 	Backups []Entry `json:"backups"`
 }
 
+// Status describes the current or most recent database backup run. LastEntry
+// is the newest successful upload; LastError is cleared by the next success.
+type Status struct {
+	Running    bool      `json:"running"`
+	StartedAt  time.Time `json:"started_at,omitempty"`
+	FinishedAt time.Time `json:"finished_at,omitempty"`
+	LastError  string    `json:"last_error,omitempty"`
+	LastEntry  *Entry    `json:"last_entry,omitempty"`
+}
+
 // Service snapshots the metadata database and uploads it as one named
 // Telegram document. Database backups are deliberately named so they are easy
 // to find in the channel.
@@ -61,9 +75,12 @@ type Service struct {
 	now        func() time.Time
 	timeout    time.Duration
 
-	// mu serializes backup runs; indexMu only guards the small local index so
-	// List()/status checks stay responsive while a long upload is running.
+	// mu serializes backup runs; stateMu and indexMu only guard the small
+	// in-memory status and local index so List()/status checks stay responsive
+	// while a long upload is running.
 	mu      sync.Mutex
+	stateMu sync.Mutex
+	state   Status
 	indexMu sync.Mutex
 }
 
@@ -101,7 +118,8 @@ func (s *Service) Enabled() bool {
 }
 
 // RunOnce creates a snapshot, uploads it, records it in the local index, and
-// prunes old backups when keep > 0. It is safe to call concurrently.
+// prunes old backups when keep > 0. It is safe to call concurrently and waits
+// for any in-progress backup to finish first.
 func (s *Service) RunOnce(ctx context.Context) (Entry, error) {
 	return s.RunOnceWithCaption(ctx, "")
 }
@@ -116,7 +134,49 @@ func (s *Service) RunOnceWithCaption(ctx context.Context, note string) (Entry, e
 	defer s.mu.Unlock()
 	runCtx, cancel := s.runContext(ctx)
 	defer cancel()
-	return s.runLocked(runCtx, note)
+	return s.executeLocked(runCtx, note)
+}
+
+// RunOnceIfIdle is RunOnce but fails immediately with ErrAlreadyRunning
+// instead of queueing behind a backup that is already uploading.
+func (s *Service) RunOnceIfIdle(ctx context.Context) (Entry, error) {
+	if !s.Enabled() {
+		return Entry{}, fmt.Errorf("%w: telegram database backup not configured", domain.ErrNotConfigured)
+	}
+	if !s.mu.TryLock() {
+		return Entry{}, ErrAlreadyRunning
+	}
+	defer s.mu.Unlock()
+	runCtx, cancel := s.runContext(ctx)
+	defer cancel()
+	return s.executeLocked(runCtx, "")
+}
+
+// Start launches a backup in the background unless one is already running.
+// The run is detached from request cancellation so a proxy or scheduler
+// timeout cannot abort it; the service's own timeout still bounds it.
+func (s *Service) Start(ctx context.Context) (Status, bool, error) {
+	if !s.Enabled() {
+		return Status{}, false, fmt.Errorf("%w: telegram database backup not configured", domain.ErrNotConfigured)
+	}
+	if !s.mu.TryLock() {
+		return s.Status(), false, nil
+	}
+	started := time.Now()
+	s.markRunStarted()
+	st := s.Status()
+	baseCtx := context.WithoutCancel(ctx)
+	go func() {
+		defer s.mu.Unlock()
+		runCtx, cancel := s.runContext(baseCtx)
+		defer cancel()
+		entry, err := s.runLocked(runCtx, "")
+		s.markRunFinished(entry, err)
+		if err != nil {
+			log.Printf("db backup: background run failed after %s: %v", time.Since(started).Round(time.Millisecond), err)
+		}
+	}()
+	return st, true, nil
 }
 
 // RunOnceIfDue uploads a snapshot only when the newest indexed backup is older
@@ -140,8 +200,58 @@ func (s *Service) RunOnceIfDue(ctx context.Context, interval time.Duration) (Ent
 	}
 	runCtx, cancel := s.runContext(ctx)
 	defer cancel()
-	entry, err := s.runLocked(runCtx, "")
+	entry, err := s.executeLocked(runCtx, "")
 	return entry, err == nil, err
+}
+
+func (s *Service) executeLocked(ctx context.Context, note string) (Entry, error) {
+	started := time.Now()
+	s.markRunStarted()
+	entry, err := s.runLocked(ctx, note)
+	s.markRunFinished(entry, err)
+	if err != nil {
+		log.Printf("db backup: run failed after %s: %v", time.Since(started).Round(time.Millisecond), err)
+	}
+	return entry, err
+}
+
+func (s *Service) markRunStarted() {
+	now := s.now().UTC()
+	s.stateMu.Lock()
+	s.state.Running = true
+	s.state.StartedAt = now
+	s.state.FinishedAt = time.Time{}
+	s.stateMu.Unlock()
+}
+
+func (s *Service) markRunFinished(entry Entry, err error) {
+	now := s.now().UTC()
+	s.stateMu.Lock()
+	s.state.Running = false
+	s.state.FinishedAt = now
+	if err != nil {
+		s.state.LastError = err.Error()
+	} else {
+		e := entry
+		s.state.LastEntry = &e
+		s.state.LastError = ""
+	}
+	s.stateMu.Unlock()
+}
+
+// Status returns a copy of the current or most recent backup run state.
+func (s *Service) Status() Status {
+	if s == nil {
+		return Status{}
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	st := s.state
+	if st.LastEntry != nil {
+		entry := *st.LastEntry
+		st.LastEntry = &entry
+	}
+	return st
 }
 
 func (s *Service) runLocked(ctx context.Context, note string) (Entry, error) {

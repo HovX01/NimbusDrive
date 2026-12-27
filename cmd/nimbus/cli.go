@@ -16,9 +16,17 @@ import (
 func runCommand(args []string) error {
 	switch args[0] {
 	case "backup":
-		ctx, cancel := context.WithTimeout(context.Background(), backupRequestTimeout)
+		wait, err := parseBackupArgs(args[1:])
+		if err != nil {
+			return err
+		}
+		timeout := backupTriggerTimeout
+		if wait {
+			timeout = backupRequestTimeout
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		if err := runBackupCommand(ctx); err != nil {
+		if err := runBackupCommand(ctx, wait); err != nil {
 			return fmt.Errorf("backup: %w", err)
 		}
 		return nil

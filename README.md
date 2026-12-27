@@ -133,15 +133,27 @@ The built-in command still triggers one backup on demand. It calls the running s
 /app/nimbus backup
 ```
 
-Use that as the Coolify scheduled task command if you prefer an external schedule. For a task in a separate container, set `NIMBUS_BACKUP_URL` and `NIMBUS_BACKUP_SECRET` (the value in `/data/backup.secret`). For an external trigger, the authenticated HTTP endpoint is also available:
+It returns immediately after the server starts the upload in the background (`status: "started"`, or `"already_running"` if one is still uploading), so a Coolify scheduled task does not hit its 300-second timeout while Telegram is still receiving the file. The upload continues on the server (bounded by the two-hour server limit). Use `/app/nimbus backup --wait` if you want the command to block until it returns the backup name, Telegram message ID, size, and SHA-256.
+
+If you use Coolify or cron as the external schedule, set `NIMBUS_DB_BACKUP_INTERVAL_HOURS=0` to disable the built-in scheduler, use a single schedule, and avoid duplicate backups:
+
+```dotenv
+NIMBUS_DB_BACKUP_INTERVAL_HOURS=0
+```
+
+For a task in a separate container, set `NIMBUS_BACKUP_URL` and `NIMBUS_BACKUP_SECRET` (the value in `/data/backup.secret`). For an external trigger, the authenticated HTTP endpoint is also available. By default it waits and returns the completed backup; add `?async=1` for scheduler-friendly background triggering:
 
 ```bash
 curl -fsS -X POST "https://your-host/api/v1/backups/telegram" \
   -H "X-Nimbus-Access: $NIMBUS_ACCESS_SECRET" \
   -H "X-Nimbus-Key: $NIMBUS_API_KEY"
+
+curl -fsS -X POST "https://your-host/api/v1/backups/telegram?async=1" \
+  -H "X-Nimbus-Access: $NIMBUS_ACCESS_SECRET" \
+  -H "X-Nimbus-Key: $NIMBUS_API_KEY"
 ```
 
-The response includes the backup name, Telegram message ID, size, and SHA-256. `GET /api/v1/backups/telegram` lists locally indexed backups. Set `NIMBUS_DB_BACKUP_ENABLED=false` to disable, `NIMBUS_DB_BACKUP_PREFIX` to change the searchable name prefix, and `NIMBUS_DB_BACKUP_KEEP` to retain only the newest N backups (0 keeps all).
+The synchronous response includes the backup name, Telegram message ID, size, and SHA-256. `GET /api/v1/backups/telegram` lists locally indexed backups and includes a `status` object (`running`, `started_at`, `finished_at`, `last_error`, and `last_entry`). Server logs also print per-stage timings (`snapshot created`, `snapshot encrypted`, `hashed`, `uploaded`, `completed`) so a slow upload can be distinguished from snapshot or encryption time. Set `NIMBUS_DB_BACKUP_ENABLED=false` to disable, `NIMBUS_DB_BACKUP_PREFIX` to change the searchable name prefix, and `NIMBUS_DB_BACKUP_KEEP` to retain only the newest N backups (0 keeps all; consider setting a limit if your external schedule runs frequently).
 
 To restore, download the `.sqlite` or `.sqlite.enc` snapshot. **Settings → Backup → Import old database** and the HTTP import endpoint accept both and decrypt `.sqlite.enc` automatically when `NIMBUS_ENCRYPTION_KEY` is set. For a full file replacement, decrypt first with the same key (`/app/nimbus decrypt downloaded.sqlite.enc /tmp/nimbus.db`), stop Nimbus, replace `/data/nimbus.db` with the plaintext snapshot, remove stale `nimbus.db-wal` / `nimbus.db-shm` files, and restart. Encrypted backups cannot be restored without the key.
 

@@ -25,11 +25,33 @@ func TestRequestBackup(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	body, err := requestBackup(context.Background(), srv.URL, "backup-secret")
+	body, err := requestBackup(context.Background(), srv.URL, "backup-secret", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(body) != `{"status":"uploaded","name":"nimbus-db-backup-test.sqlite"}` {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestRequestBackupAsync(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/backups/telegram/local" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		if r.URL.Query().Get("async") != "1" {
+			t.Errorf("async query = %q", r.URL.RawQuery)
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = fmt.Fprint(w, `{"status":"started","running":true}`)
+	}))
+	defer srv.Close()
+
+	body, err := requestBackup(context.Background(), srv.URL, "backup-secret", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `{"status":"started","running":true}` {
 		t.Fatalf("body = %s", body)
 	}
 }
@@ -40,7 +62,26 @@ func TestRequestBackupSurfacesFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := requestBackup(context.Background(), srv.URL, ""); err == nil {
+	if _, err := requestBackup(context.Background(), srv.URL, "", true); err == nil {
 		t.Fatal("expected an error")
+	}
+}
+
+func TestParseBackupArgs(t *testing.T) {
+	wait, err := parseBackupArgs(nil)
+	if err != nil || wait {
+		t.Fatalf("default = wait %v, err %v", wait, err)
+	}
+	for _, arg := range []string{"--wait", "-w"} {
+		wait, err := parseBackupArgs([]string{arg})
+		if err != nil || !wait {
+			t.Fatalf("%s = wait %v, err %v", arg, wait, err)
+		}
+	}
+	if _, err := parseBackupArgs([]string{"--unknown"}); err == nil {
+		t.Fatal("expected unknown option error")
+	}
+	if _, err := parseBackupArgs([]string{"--wait", "extra"}); err == nil {
+		t.Fatal("expected usage error")
 	}
 }

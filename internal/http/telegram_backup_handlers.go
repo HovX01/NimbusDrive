@@ -2,10 +2,13 @@ package httpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 
+	"github.com/vrc/nimbus/internal/dbbackup"
 	"github.com/vrc/nimbus/internal/domain"
 )
 
@@ -32,14 +35,47 @@ func isLoopbackBackupRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func asyncBackupRequested(r *http.Request) bool {
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("async"))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) startTelegramBackup(w http.ResponseWriter, r *http.Request) {
 	if s.svc.DBBackup == nil {
 		writeErr(w, fmt.Errorf("%w: telegram database backup is disabled", domain.ErrNotConfigured))
 		return
 	}
+	if asyncBackupRequested(r) {
+		status, started, err := s.svc.DBBackup.Start(r.Context())
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		state := "already_running"
+		message := "database backup already in progress"
+		if started {
+			state = "started"
+			message = "database backup started in background"
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"status":     state,
+			"running":    status.Running,
+			"started_at": status.StartedAt,
+			"message":    message,
+		})
+		return
+	}
 	// A proxy or client timeout must not abort an upload that is already in
 	// progress. The backup service applies its own bounded run timeout.
-	entry, err := s.svc.DBBackup.RunOnce(context.WithoutCancel(r.Context()))
+	entry, err := s.svc.DBBackup.RunOnceIfIdle(context.WithoutCancel(r.Context()))
+	if errors.Is(err, dbbackup.ErrAlreadyRunning) {
+		writeErr(w, fmt.Errorf("%w: %s", domain.ErrConflict, err))
+		return
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -66,5 +102,8 @@ func (s *Server) listTelegramBackups(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"backups": backups})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"backups": backups,
+		"status":  s.svc.DBBackup.Status(),
+	})
 }
