@@ -537,6 +537,14 @@ func TestEncryptedUploadDownloadAndLegacyWithSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rate := svc.LastUploadBytesPerSecond.Load()
+	if rate <= 0 {
+		t.Fatal("missing encrypted upload speed")
+	}
+	duplicate, err := svc.Upload(ctx, "root", "copy.txt", "text/plain", strings.NewReader(content), int64(len(content)))
+	if err != nil || !duplicate.Duplicate || svc.LastUploadBytesPerSecond.Load() != rate {
+		t.Fatalf("deduplication should preserve the last transfer rate: %+v, %v", duplicate, err)
+	}
 	parts, err := store.ListByFile(ctx, node.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -74,6 +74,14 @@ Authorization: Bearer <jwt>
 A session is required for `/auth/me`, `/auth/logout`, `/settings/storage`,
 and is additionally bound to the authorized Telegram account.
 
+`GET /api/v1/auth/me` returns the signed-in user's current `is_premium` flag,
+`storage_backend` (`mtproto` or `bot_api`) and `encryption_enabled` for new uploads.
+After a file has been stored, `last_upload_bytes_per_second` gives the most recent
+file's average storage rate on this server process. Nimbus divides the original
+file size by the time spent reading chunks, encrypting, uploading and retrying.
+Browser staging and deduplication are excluded. A streaming S3 PUT includes
+time waiting for the client to supply more bytes. Restarting clears this value.
+
 `GET /api/v1/auth/access-check` (inside the access-key gate) validates an
 access key without minting a session token or alerting — the UI probes it
 on load instead of using `/auth/resume`. Presenting the access secret (or
@@ -162,10 +170,12 @@ parent_id=root          (optional)
 public=true             (optional; API key responses include url by default)
 ```
 
-Files larger than 2 GiB are supported: Nimbus stores them as Telegram chunks.
+Nimbus stores files of 4 GiB and larger across multiple Telegram documents.
 Web uploads reuse the multipart staging file for hashing and storage, rather than creating a second full-size copy.
 Staging is bounded by available temporary disk space, with 256 MiB reserved for other work and concurrent uploads accounted for. Insufficient space returns HTTP `507` (`insufficient_storage`). For unknown request lengths, the server enforces the available-space limit while reading.
-Existing proxy/request timeouts still apply. URL imports retain their 500 MiB limit, and sending a whole file to a Telegram contact retains its separate Telegram limit.
+Existing proxy/request timeouts still apply. URL imports retain their 500 MiB limit.
+Sending a single document to a Telegram contact is limited to 2,000 MiB for
+Standard accounts and 4,000 MiB (4,194,304,000 bytes) for Premium accounts.
 
 **Response `201`:**
 

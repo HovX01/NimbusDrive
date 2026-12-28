@@ -84,6 +84,8 @@ func TestSignInSetsHttpOnlySessionCookie(t *testing.T) {
 	}
 
 	// The cookie alone (no Authorization header) authenticates /auth/me.
+	ts.svc.StorageBackend = "bot_api"
+	ts.svc.LastUploadBytesPerSecond.Store(12345)
 	r := httptest.NewRequest("GET", "/api/v1/auth/me", nil)
 	r.RemoteAddr = "127.0.0.1:1234"
 	r.AddCookie(cookieOnly)
@@ -91,6 +93,12 @@ func TestSignInSetsHttpOnlySessionCookie(t *testing.T) {
 	ts.handler.ServeHTTP(rec, r)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("me with cookie only = %d %s", rec.Code, rec.Body.String())
+	}
+	var me map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil || me["is_premium"] != false ||
+		me["storage_backend"] != "bot_api" || me["encryption_enabled"] != false ||
+		me["last_upload_bytes_per_second"] != float64(12345) || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected account status: %s (%v)", rec.Body.String(), err)
 	}
 }
 

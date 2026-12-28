@@ -315,7 +315,18 @@ func (c *Client) IsAuthorized(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return status.Authorized, nil
+	if !status.Authorized || status.User == nil {
+		return false, nil
+	}
+	// Reuse the fresh profile from the session check so plan changes don't
+	// require a restart. Never switch accounts under an existing session.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if client != c.client || (c.self != nil && c.self.ID != status.User.ID) {
+		return false, nil
+	}
+	c.self = status.User
+	return true, nil
 }
 
 func (c *Client) SendCode(ctx context.Context, phone string) (string, error) {
@@ -406,6 +417,7 @@ func (c *Client) CurrentUser(ctx context.Context) (domain.UserProfile, error) {
 		FirstName:  self.FirstName,
 		Phone:      self.Phone,
 		HasAvatar:  hasPhoto,
+		IsPremium:  self.Premium,
 	}, nil
 }
 

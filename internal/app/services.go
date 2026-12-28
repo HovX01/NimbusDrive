@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -59,6 +60,9 @@ type Services struct {
 	// IPGuard tracks client IPs, alerts the owner over Telegram about new
 	// IPs, and applies whitelist/blacklist decisions. Nil disables it.
 	IPGuard *IPGuard
+
+	StorageBackend           string
+	LastUploadBytesPerSecond atomic.Int64
 
 	retentionMu sync.Mutex
 	chunkReader uploadChunkReader
@@ -580,10 +584,12 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 		workers = 1
 	}
 
+	started := time.Now()
 	finalParts, finalTotal, streamedHash, err := s.uploadParts(ctx, channelID, node.ID, reader, chunkSize, workers, contentHash == "")
 	if err != nil {
 		return domain.Node{}, err
 	}
+	elapsed := time.Since(started)
 	if contentHash == "" {
 		contentHash = streamedHash
 	}
@@ -606,6 +612,10 @@ func (s *Services) upload(ctx context.Context, parentID, filename string, mimeTy
 	}
 	_ = s.Nodes.SetContentHash(ctx, node.ID, contentHash)
 	node.Size = finalTotal
+	// Measure useful bytes across all chunks, including reads, encryption and retries.
+	if elapsed > 0 {
+		s.LastUploadBytesPerSecond.Store(int64(float64(finalTotal) / elapsed.Seconds()))
+	}
 
 	// Build image/video thumbs in background so grid cards stay fast.
 	if node.Status == domain.StatusReady && (strings.HasPrefix(mimeType, "image/") || strings.HasPrefix(mimeType, "video/") ||

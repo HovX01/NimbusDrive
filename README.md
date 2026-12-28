@@ -91,7 +91,11 @@ S3 and WebDAV requests upload concurrently without a process-wide queue or pacin
 
 For 50 MiB chunks, set `CHUNK_SIZE=52428800` and `UPLOAD_WORKERS=3` in the Nimbus Coolify service. For 200 MiB chunks, set `CHUNK_SIZE=209715200`; lower `UPLOAD_WORKERS` and limit simultaneous S3/WebDAV uploads if memory is tight. If `TELEGRAM_BOT_CHUNK_SIZE` is set for the Bot API backend, it overrides `CHUNK_SIZE`. The hosted Bot API still limits each document to 50 MB; use MTProto or a self-hosted Bot API server for larger chunks. Redeploy Nimbus to apply environment changes.
 
-A 2 GiB object uses 41 Telegram chunks at 50 MiB or 11 chunks at 200 MiB. Multipart backup parts are staged on disk until completion; keep enough free space for the backups arriving together. Nimbus returns S3 `SlowDown` when it cannot reserve staging space.
+A 4 GiB object uses 82 Telegram chunks at 50 MiB, including with encryption enabled. Multipart backup parts are staged on disk until completion. Keep enough free space for the backups arriving together. Nimbus returns S3 `SlowDown` when it cannot reserve staging space.
+
+Open the account menu to check the current Telegram plan, storage backend, encryption for new uploads and the last file's storage speed. Reopen it to refresh. Premium applies to the MTProto user account. Bot API storage has separate limits. A direct send to a contact uses one Telegram document, up to 2,000 MiB on Standard or 4,000 MiB on Premium. Keep storage chunks small even for multi-gigabyte files.
+
+The web upload queue shows browser-to-Nimbus speed. The account menu measures the last file stored by this server process, including chunk reads, optional AES-256-GCM encryption, Telegram waits and retries. For S3 PUT this includes time waiting for incoming bytes. For multipart uploads it measures the storage step during completion. A duplicate that skips storage leaves the previous measurement intact.
 
 Run `go test ./internal/s3gw ./internal/webdavgw ./internal/app ./internal/store/sqlite` for gateway/storage checks. Set `NIMBUS_TEST_RUSTIC` to a Rustic executable to include local backup, S3 replication, byte-for-byte restore, integrity checks, and pruning.
 

@@ -8,6 +8,10 @@ export type User = {
   first_name: string;
   phone: string;
   has_avatar?: boolean;
+  is_premium?: boolean;
+  storage_backend?: "mtproto" | "bot_api";
+  encryption_enabled?: boolean;
+  last_upload_bytes_per_second?: number;
 };
 
 export type Node = {
@@ -381,7 +385,7 @@ export async function uploadFile(
   _token: string,
   parentId: string,
   file: File,
-  onProgress?: (pct: number) => void,
+  onProgress?: (pct: number, bytesPerSecond?: number) => void,
   onBodySent?: () => void,
 ) {
   const fd = new FormData();
@@ -393,9 +397,11 @@ export async function uploadFile(
     xhr.open("POST", `${API}/api/v1/files/upload`);
     // Session + gate ride the HttpOnly cookies (sent same-origin).
     xhr.withCredentials = true;
+    const started = performance.now();
     xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable && onProgress) {
-        onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+      if (e.lengthComputable && e.total > 0 && onProgress) {
+        const elapsed = (performance.now() - started) / 1000;
+        onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)), elapsed > 0 ? e.loaded / elapsed : undefined);
       }
     };
     xhr.upload.onload = () => {

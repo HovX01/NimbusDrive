@@ -79,6 +79,7 @@ type UserProfile struct {
 	FirstName  string `json:"first_name"`
 	Phone      string `json:"phone"`
 	HasAvatar  bool   `json:"has_avatar"`
+	IsPremium  bool   `json:"is_premium"`
 }
 
 // TelegramContact is a Telegram user from the signed-in account's contact list.

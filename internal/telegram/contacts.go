@@ -95,11 +95,11 @@ func (c *Client) SendFileToUser(ctx context.Context, userID int64, filename, mim
 	if err != nil {
 		return err
 	}
-	_, err = api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+	_, err = sendMediaWithRetry(ctx, api, &tg.MessagesSendMediaRequest{
 		Peer:     &tg.InputPeerUser{UserID: user.ID, AccessHash: user.AccessHash},
 		Media:    inputMediaForSend(filename, mimeType, file, user.Bot),
 		RandomID: newRandomID(),
-	})
+	}, "direct message")
 	return err
 }
 

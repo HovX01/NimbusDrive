@@ -52,6 +52,11 @@ export function formatBytes(n: number): string {
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
+export function formatUploadRate(bytesPerSecond: number): string {
+  const rate = bytesPerSecond / 1024 ** 2;
+  return rate > 0 && rate < 0.01 ? "<0.01 MiB/s" : `${rate.toFixed(2)} MiB/s`;
+}
+
 export function kindLabel(kind: PreviewKind): string {
   switch (kind) {
     case "folder":

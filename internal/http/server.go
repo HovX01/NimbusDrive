@@ -481,7 +481,18 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, profile)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, struct {
+		domain.UserProfile
+		StorageBackend           string `json:"storage_backend"`
+		EncryptionEnabled        bool   `json:"encryption_enabled"`
+		LastUploadBytesPerSecond int64  `json:"last_upload_bytes_per_second,omitempty"`
+	}{
+		UserProfile:              profile,
+		StorageBackend:           s.svc.StorageBackend,
+		EncryptionEnabled:        s.svc.Encryption != nil,
+		LastUploadBytesPerSecond: s.svc.LastUploadBytesPerSecond.Load(),
+	})
 }
 
 func (s *Server) avatar(w http.ResponseWriter, r *http.Request) {

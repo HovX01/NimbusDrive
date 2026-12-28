@@ -65,8 +65,10 @@ func main() {
 	tg := telegram.New(cfg.TelegramAPIID, cfg.TelegramAPIHash, cfg.DataDir)
 
 	var blobs domain.BlobStore = tg
+	storageBackend := "mtproto"
 	if cfg.TelegramBotAPIURL != "" {
 		blobs = telegram.NewBotAPI(cfg.TelegramBotAPIURL, cfg.TelegramBotToken, cfg.TelegramStorageChatID)
+		storageBackend = "bot_api"
 		log.Println("storage backend: Telegram Bot API")
 	} else {
 		log.Println("storage backend: MTProto")
@@ -104,6 +106,7 @@ func main() {
 		Social:             store,
 		SocialApp:          store,
 		Blobs:              blobs,
+		StorageBackend:     storageBackend,
 		TG:                 tg,
 		Messenger:          tg,
 		Setup:              tg,

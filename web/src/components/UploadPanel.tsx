@@ -14,7 +14,7 @@ import {
   Music,
   X,
 } from "lucide-react";
-import { formatBytes, previewKind, type PreviewKind } from "../lib/files";
+import { formatBytes, formatUploadRate, previewKind, type PreviewKind } from "../lib/files";
 import { cn } from "@/lib/utils";
 import { Button } from "./ui/button";
 import { Progress } from "./ui/progress";
@@ -24,6 +24,7 @@ export type UploadJob = {
   name: string;
   size: number;
   progress: number;
+  bytesPerSecond?: number;
   status: "queued" | "uploading" | "processing" | "done" | "error";
   error?: string;
 };
@@ -133,6 +134,11 @@ export function UploadPanel({ jobs, onClose, onDismiss, onRetry }: Props) {
                           ? `${job.progress}% · ${formatBytes(job.size)}`
                           : `Queued · ${formatBytes(job.size)}`}
                 </p>
+                {job.status === "uploading" && job.bytesPerSecond !== undefined && (
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    Browser → Nimbus · {formatUploadRate(job.bytesPerSecond)}
+                  </p>
+                )}
                 {job.status === "error" && (
                   <Button
                     variant="outline"

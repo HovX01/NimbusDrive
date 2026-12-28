@@ -583,7 +583,7 @@ export default function App() {
     if (!token) return;
     setUploads((prev) => prev.map((job) =>
       job.id === id && job.status === "error" && job.file
-        ? { ...job, token, status: "queued", progress: 0, error: undefined }
+        ? { ...job, token, status: "queued", progress: 0, bytesPerSecond: undefined, error: undefined }
         : job,
     ));
   }
@@ -620,8 +620,8 @@ export default function App() {
             job.token,
             job.parentId,
             file,
-            (pct) => patchUpload(job.id, { progress: pct, status: "uploading" }),
-            () => patchUpload(job.id, { progress: 100, status: "processing" }),
+            (progress, bytesPerSecond) => patchUpload(job.id, { progress, bytesPerSecond, status: "uploading" }),
+            () => patchUpload(job.id, { progress: 100, bytesPerSecond: undefined, status: "processing" }),
           );
           patchUpload(job.id, { status: "done", progress: 100, file: undefined });
           setFilesVersion((version) => version + 1);
