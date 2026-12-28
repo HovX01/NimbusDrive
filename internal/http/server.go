@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,24 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+type requestLogFormatter struct{ middleware.LogFormatter }
+
+func (f requestLogFormatter) NewLogEntry(r *http.Request) middleware.LogEntry {
+	entry := f.LogFormatter.NewLogEntry(r)
+	if r.Method == http.MethodGet && r.URL.Path == "/health" {
+		return healthLogEntry{entry}
+	}
+	return entry
+}
+
+type healthLogEntry struct{ middleware.LogEntry }
+
+func (e healthLogEntry) Write(status, size int, header http.Header, elapsed time.Duration, extra any) {
+	if status != http.StatusOK {
+		e.LogEntry.Write(status, size, header, elapsed, extra)
+	}
+}
+
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -76,7 +95,10 @@ func (s *Server) Router() http.Handler {
 	// RealIP trusted everyone, which would defeat the IP whitelist.
 	r.Use(s.realIPMiddleware)
 	r.Use(s.ipGuardMiddleware)
-	r.Use(middleware.Logger)
+	r.Use(middleware.RequestLogger(requestLogFormatter{&middleware.DefaultLogFormatter{
+		Logger:  log.New(os.Stdout, "", log.LstdFlags),
+		NoColor: runtime.GOOS == "windows",
+	}}))
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(2 * time.Hour))
 	r.Use(cors.Handler(cors.Options{
