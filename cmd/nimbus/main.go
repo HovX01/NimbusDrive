@@ -88,9 +88,7 @@ func main() {
 	}()
 
 	if cfg.Public {
-		log.Println("public mode: Telegram sign-in only (no access key)")
-	} else {
-		log.Printf("access key required: X-Nimbus-Access (see %s)", filepath.Join(cfg.DataDir, "access.secret"))
+		log.Println("public mode: Telegram sign-in only")
 	}
 	log.Printf("storage API key: X-Nimbus-Key (see %s)", filepath.Join(cfg.DataDir, "api.key"))
 
@@ -259,13 +257,13 @@ func main() {
 			IdleTimeout:       2 * time.Minute,
 		}
 		go func() {
-			log.Printf("s3 gateway listening on http://localhost:%s (region %s, access key %s)", cfg.S3Port, s3cfg.Region, s3cfg.AccessKey)
+			log.Printf("s3 gateway listening on http://localhost:%s (region %s)", cfg.S3Port, s3cfg.Region)
 			if err := s3srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Fatalf("s3 gateway: %v", err)
 			}
 		}()
 	} else {
-		log.Printf("s3 gateway disabled (NIMBUS_S3_ENABLED=true to enable, access key %s)", s3cfg.AccessKey)
+		log.Println("s3 gateway disabled (NIMBUS_S3_ENABLED=true to enable)")
 	}
 
 	var webdavSrv *http.Server
@@ -283,13 +281,13 @@ func main() {
 			IdleTimeout:       2 * time.Minute,
 		}
 		go func() {
-			log.Printf("webdav gateway listening on http://localhost:%s (basic auth access key %s)", cfg.WebDAVPort, s3cfg.AccessKey)
+			log.Printf("webdav gateway listening on http://localhost:%s", cfg.WebDAVPort)
 			if err := webdavSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Fatalf("webdav gateway: %v", err)
 			}
 		}()
 	} else {
-		log.Printf("webdav gateway disabled (NIMBUS_WEBDAV_ENABLED=true to enable, access key %s)", s3cfg.AccessKey)
+		log.Println("webdav gateway disabled (NIMBUS_WEBDAV_ENABLED=true to enable)")
 	}
 
 	go func() {

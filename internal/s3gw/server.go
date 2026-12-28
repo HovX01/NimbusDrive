@@ -118,19 +118,18 @@ func (s *Server) Handler() http.Handler {
 		cred, err := verifySigV4Credentials(r, cfg)
 		if err != nil {
 			code, reason, counted := authFailureReason(err)
-			presented := presentedAccessKey(r)
-			log.Printf("s3 auth failed ip=%s method=%s path=%s reason=%s presented_key=%s",
-				ip, r.Method, truncateForLog(r.URL.Path, 256), reason, presented)
+			log.Printf("s3 auth failed ip=%s method=%s path=%s reason=%s",
+				ip, r.Method, truncateForLog(r.URL.Path, 256), reason)
 			if counted && s.authLimit.recordFailure(ip) {
-				s.notifyAuthLockout(ip, reason, presented, r)
+				s.notifyAuthLockout(ip, reason, r)
 			}
 			writeS3Error(w, r, http.StatusForbidden, code, err.Error())
 			return
 		}
 		s.authLimit.reset(ip)
 		if cred.ReadOnly && r.Method != http.MethodGet && r.Method != http.MethodHead {
-			log.Printf("s3 auth denied ip=%s method=%s path=%s reason=read-only credential presented_key=%s",
-				ip, r.Method, truncateForLog(r.URL.Path, 256), cred.AccessKey)
+			log.Printf("s3 auth denied ip=%s method=%s path=%s reason=read-only credential",
+				ip, r.Method, truncateForLog(r.URL.Path, 256))
 			writeS3Error(w, r, http.StatusForbidden, codeAccessDenied, "credential is read-only")
 			return
 		}

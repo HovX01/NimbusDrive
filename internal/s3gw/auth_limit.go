@@ -149,7 +149,7 @@ func authFailureReason(err error) (code, reason string, counted bool) {
 }
 
 // presentedAccessKey extracts the (unverified) access key id a request
-// claims, from the Authorization header or a presigned URL, for logging and
+// claims, from the Authorization header or a presigned URL, for Telegram
 // lockout alerts only. It is never trusted for authentication.
 func presentedAccessKey(r *http.Request) string {
 	cred := ""
@@ -180,14 +180,14 @@ func truncateForLog(s string, maxRunes int) string {
 // notifyAuthLockout logs the lockout and alerts the owner over Telegram
 // (via the IP Guard notifier) with the offending IP. It runs in the
 // background so a slow Telegram send never delays the response.
-func (s *Server) notifyAuthLockout(ip, reason, presented string, r *http.Request) {
+func (s *Server) notifyAuthLockout(ip, reason string, r *http.Request) {
 	path := truncateForLog(r.Method+" "+r.URL.Path, 256)
-	log.Printf("s3 auth lockout ip=%s failures=%d window=%s locked_for=%s reason=%s presented_key=%s path=%s",
-		ip, authMaxFailures, authFailWindow, authLockout, reason, presented, path)
+	log.Printf("s3 auth lockout ip=%s failures=%d window=%s locked_for=%s reason=%s path=%s",
+		ip, authMaxFailures, authFailWindow, authLockout, reason, path)
 	if s.svc == nil || s.svc.IPGuard == nil || s.svc.IPGuard.Notify == nil {
 		return
 	}
-	text := formatAuthLockoutAlert(ip, reason, presented, path, r.UserAgent())
+	text := formatAuthLockoutAlert(ip, reason, presentedAccessKey(r), path, r.UserAgent())
 	guard := s.svc.IPGuard
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

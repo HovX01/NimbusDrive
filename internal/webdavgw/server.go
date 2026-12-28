@@ -121,9 +121,8 @@ func (s *Server) Handler() http.Handler {
 		cred, err := s.authenticate(r)
 		if err != nil {
 			if errors.Is(err, errAuth) {
-				presented, _, _ := r.BasicAuth()
-				log.Printf("webdav auth failed ip=%s method=%s path=%s presented_key=%s",
-					ip, r.Method, truncateForLog(r.URL.Path, 256), truncateForLog(presented, 64))
+				log.Printf("webdav auth failed ip=%s method=%s path=%s",
+					ip, r.Method, truncateForLog(r.URL.Path, 256))
 				if s.authLimit.recordFailure(ip) {
 					log.Printf("webdav auth lockout ip=%s", ip)
 				}
@@ -138,8 +137,8 @@ func (s *Server) Handler() http.Handler {
 		s.authLimit.reset(ip)
 
 		if cred.ReadOnly && !readOnlyMethod(r.Method) {
-			log.Printf("webdav read-only denied ip=%s method=%s path=%s presented_key=%s",
-				ip, r.Method, truncateForLog(r.URL.Path, 256), truncateForLog(cred.AccessKey, 64))
+			log.Printf("webdav read-only denied ip=%s method=%s path=%s",
+				ip, r.Method, truncateForLog(r.URL.Path, 256))
 			http.Error(w, "credential is read-only", http.StatusForbidden)
 			return
 		}
