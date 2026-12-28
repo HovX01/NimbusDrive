@@ -30,11 +30,14 @@ const storageChannelTitle = "Nimbus Storage"
 const storageChannelAbout = "nimbus-cloud-storage"
 
 const (
-	// gotd's pooled uploader sends one 512 KiB part per connection. Let one
-	// upload use a large pool; simultaneous uploads share those connections.
+	// gotd's pooled uploader sends one 512 KiB part per connection. gotd's
+	// measurements reached ~51 MiB/s with 8 media-only connections and
+	// ~55 MiB/s with 16, and media servers close connections of an account
+	// under load, so 16 is safer than the earlier 32 now that Premium isn't
+	// capped at ~0.34 MiB/s. Simultaneous uploads share these connections.
 	// Upload payloads are typically AES-GCM ciphertext, so MTProto gzip is
 	// disabled too (see startLocked): it only wastes CPU on every part.
-	uploadPoolSize = 32
+	uploadPoolSize = 16
 	uploadThreads  = uploadPoolSize
 )
 
@@ -167,6 +170,7 @@ func (c *Client) startLocked(parent context.Context) error {
 		Logger: logslog.New(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))),
 		Middlewares: []telegram.Middleware{
 			telegram.MiddlewareFunc(uploadTelemetryMiddleware),
+			telegram.MiddlewareFunc(uploadPartRetryMiddleware),
 		},
 	})
 	c.client = client
@@ -603,10 +607,11 @@ func (c *Client) UploadDocument(ctx context.Context, channelID int64, name, capt
 
 const maxSendMediaAttempts = 5
 
-// sendMediaWithRetry retries messages.sendMedia on FLOOD_WAIT using the
-// already-uploaded file reference and the same random ID. Re-uploading the
-// whole chunk after a send-media flood wait wastes the entire upload; keeping
-// the same random ID makes the retry safe against duplicates.
+// sendMediaWithRetry retries messages.sendMedia on FLOOD_WAIT or transient
+// transport failures using the already-uploaded file reference and the same
+// random ID. Re-uploading the whole chunk after a send-media flood wait or
+// dropped connection wastes the entire upload; keeping the same random ID
+// makes the retry safe against duplicates.
 func sendMediaWithRetry(ctx context.Context, api *tg.Client, req *tg.MessagesSendMediaRequest, name string) (tg.UpdatesClass, error) {
 	for attempt := 1; ; attempt++ {
 		sendStarted := time.Now()
@@ -615,18 +620,27 @@ func sendMediaWithRetry(ctx context.Context, api *tg.Client, req *tg.MessagesSen
 		if err == nil {
 			return updates, nil
 		}
-		delay, ok := tgerr.AsFloodWait(err)
-		if !ok {
+		delay, isFlood := tgerr.AsFloodWait(err)
+		isTransport := !isFlood && retryableUploadTransportError(err)
+		if !isFlood && !isTransport {
 			return nil, err
 		}
 		if attempt >= maxSendMediaAttempts {
 			// Do not wrap the flood-wait error: callers treat a rate-limit
 			// result as permission to re-upload from byte zero, which would
 			// discard the parts already saved on Telegram.
-			return nil, fmt.Errorf("send media %s: flood wait after %d attempts: %v", name, attempt, err)
+			if isFlood {
+				return nil, fmt.Errorf("send media %s: flood wait after %d attempts: %v", name, attempt, err)
+			}
+			return nil, fmt.Errorf("send media %s: transport error after %d attempts: %v", name, attempt, err)
 		}
 		wait := delay + time.Second
-		log.Printf("telegram sendMedia %s: FLOOD_WAIT %s, retrying uploaded file in %s (attempt %d/%d)", name, delay, wait, attempt+1, maxSendMediaAttempts)
+		if isTransport {
+			wait = uploadPartRetryBaseDelay * time.Duration(1<<(attempt-1))
+			log.Printf("telegram sendMedia %s: transient transport error, retrying uploaded file in %s (attempt %d/%d): %v", name, wait, attempt+1, maxSendMediaAttempts, err)
+		} else {
+			log.Printf("telegram sendMedia %s: FLOOD_WAIT %s, retrying uploaded file in %s (attempt %d/%d)", name, delay, wait, attempt+1, maxSendMediaAttempts)
+		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():

@@ -3,6 +3,8 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
+	"syscall"
 	"testing"
 
 	"github.com/gotd/td/bin"
@@ -59,5 +61,28 @@ func TestSendMediaWithRetryStopsOnContextCancel(t *testing.T) {
 	}
 	if inv.calls != 1 {
 		t.Fatalf("sendMedia calls = %d, want 1", inv.calls)
+	}
+}
+
+type brokenPipeOnceSendMediaInvoker struct {
+	calls int
+}
+
+func (f *brokenPipeOnceSendMediaInvoker) Invoke(_ context.Context, _ bin.Encoder, _ bin.Decoder) error {
+	f.calls++
+	if f.calls == 1 {
+		return fmt.Errorf("rpc write: %w", syscall.EPIPE)
+	}
+	return nil
+}
+
+func TestSendMediaWithRetryRetriesTransportError(t *testing.T) {
+	inv := &brokenPipeOnceSendMediaInvoker{}
+	api := tg.NewClient(inv)
+	if _, err := sendMediaWithRetry(context.Background(), api, &tg.MessagesSendMediaRequest{}, "part.bin"); err != nil {
+		t.Fatalf("retry broken pipe: %v", err)
+	}
+	if inv.calls != 2 {
+		t.Fatalf("sendMedia calls = %d, want 2", inv.calls)
 	}
 }
