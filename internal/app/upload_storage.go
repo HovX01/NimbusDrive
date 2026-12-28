@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"sync"
 	"syscall"
@@ -18,6 +19,13 @@ import (
 var ErrUploadSpace = errors.New("insufficient temporary disk space for upload")
 
 const uploadDiskReserve = 256 << 20
+
+// LogGatewayUpload records receipt separately because streaming PUTs may overlap storage.
+func LogGatewayUpload(source string, node domain.Node, started, received time.Time) {
+	log.Printf("nimbus upload %s: source=%s bytes=%d received_at=%s receive=%s total=%s",
+		node.ID, source, node.Size, received.Local().Format(time.RFC3339Nano),
+		received.Sub(started).Round(time.Microsecond), time.Since(started).Round(time.Microsecond))
+}
 
 var uploadReservations = struct {
 	sync.Mutex

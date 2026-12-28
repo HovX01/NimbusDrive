@@ -40,7 +40,8 @@ type Server struct {
 	// cred is the authenticated credential for the current request copy
 	// (Handler clones the Server per request). A zero Credential means the
 	// primary namespace, matching direct internal callers.
-	cred Credential
+	cred   Credential
+	upload *uploadBody
 }
 
 func New(svc *app.Services, cfg Config, dataDir string) *Server {
@@ -115,6 +116,16 @@ func (s *Server) Handler() http.Handler {
 				r.Body.Close()
 			}
 		}()
+		current := *s
+		if r.Method == http.MethodPut {
+			// Signature verification can spool the entire body and replace it with a file.
+			current.upload = &uploadBody{ReadCloser: r.Body, started: time.Now()}
+			if r.Body == http.NoBody || r.Body == nil {
+				current.upload.received = current.upload.started
+			} else {
+				r.Body = current.upload
+			}
+		}
 		cred, err := verifySigV4Credentials(r, cfg)
 		if err != nil {
 			code, reason, counted := authFailureReason(err)
@@ -133,7 +144,6 @@ func (s *Server) Handler() http.Handler {
 			writeS3Error(w, r, http.StatusForbidden, codeAccessDenied, "credential is read-only")
 			return
 		}
-		current := *s
 		current.cfg = cfg
 		current.cred = cred
 		current.route(w, r)
@@ -470,6 +480,21 @@ func (s *Server) headObject(w http.ResponseWriter, r *http.Request, bucket, key 
 	s.getObject(w, r, bucket, key)
 }
 
+type uploadBody struct {
+	io.ReadCloser
+	started  time.Time
+	received time.Time
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	// A separate EOF read can happen after Telegram finishes the last full chunk.
+	if n > 0 || (err == io.EOF && b.received.IsZero()) {
+		b.received = time.Now()
+	}
+	return n, err
+}
+
 func (s *Server) putObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
 	q := r.URL.Query()
 	if q.Has("uploadId") || q.Has("partNumber") {
@@ -497,6 +522,7 @@ func (s *Server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		writeS3Error(w, r, errorStatus(err), errorCode(err), err.Error())
 		return
 	}
+	app.LogGatewayUpload("s3", node, s.upload.started, s.upload.received)
 	w.Header().Set("ETag", etag(node))
 	w.WriteHeader(http.StatusOK)
 }
@@ -609,6 +635,7 @@ func (s *Server) completeMultipart(w http.ResponseWriter, r *http.Request, bucke
 		return
 	}
 	completed = true
+	app.LogGatewayUpload("s3-multipart", node, up.Initiated, reader.received)
 	writeXML(w, http.StatusOK, completeMultipartResult{
 		Location: "/" + bucket + "/" + key,
 		Bucket:   bucket,

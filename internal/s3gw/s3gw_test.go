@@ -261,6 +261,9 @@ func TestGatewayMultipartUpload(t *testing.T) {
 
 	// 12 MiB forces minio-go down the multipart path (parts of 5/5/2 MiB).
 	payload := testData(12 << 20)
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
 	info, err := client.PutObject(ctx, "bigbucket", "big.bin", bytes.NewReader(payload), int64(len(payload)), minio.PutObjectOptions{
 		ContentType: "application/octet-stream",
 		PartSize:    5 << 20,
@@ -270,6 +273,10 @@ func TestGatewayMultipartUpload(t *testing.T) {
 	}
 	if info.Size != int64(len(payload)) {
 		t.Fatalf("multipart size = %d, want %d", info.Size, len(payload))
+	}
+	if !strings.Contains(logs.String(), "source=s3-multipart bytes=12582912 received_at=") ||
+		strings.Contains(logs.String(), "0001-01-01") || !strings.Contains(logs.String(), " total=") {
+		t.Fatalf("multipart timing: %s", logs.String())
 	}
 
 	obj, err := client.GetObject(ctx, "bigbucket", "big.bin", minio.GetObjectOptions{})
@@ -466,6 +473,22 @@ func TestGatewayPresignedAndRotatedCredentials(t *testing.T) {
 	}
 	if _, err := fresh.ListBuckets(ctx); err != nil {
 		t.Fatalf("new credentials rejected without restart: %v", err)
+	}
+}
+
+func TestUploadBodyRecordsLastDataRead(t *testing.T) {
+	body := &uploadBody{ReadCloser: io.NopCloser(strings.NewReader("a"))}
+	var buf [1]byte
+	if n, err := body.Read(buf[:]); n != 1 || err != nil || body.received.IsZero() {
+		t.Fatalf("data read = %d, %v, received=%v", n, err, body.received)
+	}
+	received := body.received
+	if _, err := body.Read(buf[:]); err != io.EOF || body.received != received {
+		t.Fatalf("EOF changed receipt time: %v, %v", err, body.received)
+	}
+	empty := &uploadBody{ReadCloser: http.NoBody}
+	if _, err := empty.Read(buf[:]); err != io.EOF || empty.received.IsZero() {
+		t.Fatalf("empty upload: %v, %v", err, empty.received)
 	}
 }
 

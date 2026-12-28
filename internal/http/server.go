@@ -631,6 +631,8 @@ func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	requestID := middleware.GetReqID(r.Context())
 	limit, release, err := app.ReserveUpload(os.TempDir(), r.ContentLength)
 	if err != nil {
 		writeErr(w, err)
@@ -639,6 +641,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		log.Printf("nimbus receive failed: request=%q elapsed=%s", requestID, time.Since(started).Round(time.Microsecond))
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			writeErr(w, app.ErrUploadSpace)
@@ -654,13 +657,20 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	received := time.Now()
+	receiveTime := received.Sub(started).Round(time.Microsecond)
+	log.Printf("nimbus received: request=%q bytes=%d receive=%s", requestID, header.Size, receiveTime)
 	parent := r.FormValue("parent_id")
 	contentType := header.Header.Get("Content-Type")
 	node, err := s.svc.Upload(r.Context(), parent, header.Filename, contentType, file, header.Size)
 	if err != nil {
+		log.Printf("nimbus storage failed: request=%q total=%s", requestID, time.Since(started).Round(time.Microsecond))
 		writeErr(w, err)
 		return
 	}
+	finished := time.Now()
+	log.Printf("nimbus upload %s: request=%q receive=%s storage=%s total=%s duplicate=%t", node.ID, requestID,
+		receiveTime, finished.Sub(received).Round(time.Microsecond), finished.Sub(started).Round(time.Microsecond), node.Duplicate)
 	status := http.StatusCreated
 	if node.Duplicate {
 		status = http.StatusOK

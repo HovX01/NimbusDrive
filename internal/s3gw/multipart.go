@@ -196,7 +196,7 @@ func (t *multipartTracker) putPart(uploadID string, partNo int, r io.Reader, siz
 
 // assemble validates the requested parts and returns a reader over their
 // concatenation plus a cleanup function.
-func (t *multipartTracker) assemble(uploadID string, requested []completePartRequest) (io.Reader, func(bool), error) {
+func (t *multipartTracker) assemble(uploadID string, requested []completePartRequest) (*multipartReader, func(bool), error) {
 	up, err := t.get(uploadID)
 	if err != nil {
 		return nil, nil, err
@@ -230,6 +230,9 @@ func (t *multipartTracker) assemble(uploadID string, requested []completePartReq
 			return nil, nil, errEntityTooSmall
 		}
 		reader.paths = append(reader.paths, buf.Path)
+		if buf.Modified.After(reader.received) {
+			reader.received = buf.Modified
+		}
 	}
 	up.completing = true
 	return reader, func(success bool) {
@@ -246,8 +249,9 @@ func (t *multipartTracker) assemble(uploadID string, requested []completePartReq
 }
 
 type multipartReader struct {
-	paths []string
-	file  *os.File
+	received time.Time
+	paths    []string
+	file     *os.File
 }
 
 func (r *multipartReader) Read(p []byte) (int, error) {

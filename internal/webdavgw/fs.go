@@ -312,6 +312,7 @@ func (fs *driveFS) openWrite(ctx context.Context, name string) (xwebdav.File, er
 		contentType: contentType,
 		temp:        temp,
 		body:        bodyStateFromContext(ctx),
+		started:     time.Now(),
 		writeLimit:  writeLimit,
 		release:     release,
 	}
@@ -953,6 +954,7 @@ type davWriteFile struct {
 	contentType     string
 	temp            *os.File
 	body            *bodyState
+	started         time.Time
 	expectedSize    int64
 	hasExpectedSize bool
 	writeLimit      int64
@@ -1028,6 +1030,7 @@ func (f *davWriteFile) Close() error {
 		f.closeErr = fmt.Errorf("incomplete write: wrote %d of %d bytes", f.written, f.expectedSize)
 		return f.closeErr
 	}
+	received := time.Now()
 	if _, err := f.temp.Seek(0, io.SeekStart); err != nil {
 		f.closeErr = err
 		return f.closeErr
@@ -1048,6 +1051,9 @@ func (f *davWriteFile) Close() error {
 	staged.Status = domain.StatusReady
 	staged.UpdatedAt = time.Now().UTC()
 	f.node = staged
+	if f.body != nil {
+		app.LogGatewayUpload("webdav", staged, f.started, received)
+	}
 	cache := requestCacheFrom(f.ctx)
 	cache.putNode(f.path, staged)
 	cache.deleteList(f.parentID)
