@@ -85,6 +85,60 @@ func TestLoadEncryptionKeyFromEnvOnly(t *testing.T) {
 	}
 }
 
+func TestLoadTelegramSessionKeyFromEnv(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("NIMBUS_TELEGRAM_SESSION_KEY", "")
+	t.Setenv("NIMBUS_ENCRYPTION_KEY", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TelegramSessionKey != nil {
+		t.Fatalf("session key without env = %x, want nil", cfg.TelegramSessionKey)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "telegram.session.key")); !os.IsNotExist(err) {
+		t.Fatalf("key file must not be created by config (stat err = %v)", err)
+	}
+
+	want := bytes.Repeat([]byte{0xcd}, 32)
+	t.Setenv("NIMBUS_TELEGRAM_SESSION_KEY", strings.Repeat("cd", 32))
+	fromEnv, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(fromEnv.TelegramSessionKey, want) {
+		t.Fatal("NIMBUS_TELEGRAM_SESSION_KEY was not honored")
+	}
+
+	t.Setenv("NIMBUS_TELEGRAM_SESSION_KEY", "too-short")
+	if _, err := Load(); err == nil {
+		t.Fatal("short NIMBUS_TELEGRAM_SESSION_KEY must be rejected")
+	}
+
+	// Dedicated key wins; otherwise NIMBUS_ENCRYPTION_KEY is reused as key
+	// material for the session (sessionstore domain-separates it).
+	t.Setenv("NIMBUS_TELEGRAM_SESSION_KEY", "")
+	t.Setenv("NIMBUS_ENCRYPTION_KEY", strings.Repeat("ef", 32))
+	fromStorageKey, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(fromStorageKey.TelegramSessionKey, bytes.Repeat([]byte{0xef}, 32)) {
+		t.Fatal("NIMBUS_ENCRYPTION_KEY was not used as session key fallback")
+	}
+
+	t.Setenv("NIMBUS_TELEGRAM_SESSION_KEY", strings.Repeat("cd", 32))
+	both, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(both.TelegramSessionKey, want) {
+		t.Fatal("dedicated NIMBUS_TELEGRAM_SESSION_KEY must win over NIMBUS_ENCRYPTION_KEY")
+	}
+}
+
 func TestLoadRejectsWeakJWTSecret(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 

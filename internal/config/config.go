@@ -26,7 +26,11 @@ type Config struct {
 	// uploads and backups, read only from NIMBUS_ENCRYPTION_KEY. Nil disables
 	// encryption; losing the key makes encrypted data and backups unrecoverable,
 	// so back it up securely outside the server.
-	EncryptionKey         []byte
+	EncryptionKey []byte
+	// TelegramSessionKey optionally encrypts data/telegram.session with a key
+	// kept only in NIMBUS_TELEGRAM_SESSION_KEY. Nil makes the telegram
+	// package auto-create a host-bound key file in DataDir.
+	TelegramSessionKey    []byte
 	Public                bool
 	JWTTTLHours           int
 	TelegramAPIID         int
@@ -203,6 +207,17 @@ func Load() (Config, error) {
 	} else {
 		cfg.EncryptionKey = encKey
 	}
+	if sessionKey, err := TelegramSessionKeyFromEnv(); err != nil {
+		return Config{}, err
+	} else {
+		cfg.TelegramSessionKey = sessionKey
+	}
+	// Fall back to the existing storage-encryption key when no dedicated
+	// session key is configured. sessionstore applies domain separation, so
+	// the same key material is never reused directly across AES-GCM contexts.
+	if len(cfg.TelegramSessionKey) == 0 && len(cfg.EncryptionKey) > 0 {
+		cfg.TelegramSessionKey = cfg.EncryptionKey
+	}
 
 	if cfg.ChunkSize < 64*1024 {
 		return Config{}, fmt.Errorf("CHUNK_SIZE must be at least 64KiB")
@@ -310,13 +325,28 @@ func EncryptionKeyFromEnv() ([]byte, error) {
 	return decodeEncryptionKey(raw)
 }
 
-// decodeEncryptionKey accepts a 32-byte key encoded as hex or base64.
-// Requiring the full 32 bytes keeps AES-256 (rather than a truncated key) and
-// avoids silently hashing weak passphrases.
+// TelegramSessionKeyFromEnv reads and decodes NIMBUS_TELEGRAM_SESSION_KEY.
+// An unset or blank value returns nil without error, letting the telegram
+// package auto-create a host-bound key file inside the data directory.
+func TelegramSessionKeyFromEnv() ([]byte, error) {
+	raw := strings.TrimSpace(os.Getenv("NIMBUS_TELEGRAM_SESSION_KEY"))
+	if raw == "" {
+		return nil, nil
+	}
+	return decodeKey32(raw, "NIMBUS_TELEGRAM_SESSION_KEY")
+}
+
 func decodeEncryptionKey(raw string) ([]byte, error) {
+	return decodeKey32(raw, "NIMBUS_ENCRYPTION_KEY")
+}
+
+// decodeKey32 accepts a 32-byte key encoded as hex or base64. Requiring the
+// full 32 bytes keeps AES-256 (rather than a truncated key) and avoids
+// silently hashing weak passphrases.
+func decodeKey32(raw, envName string) ([]byte, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, fmt.Errorf("NIMBUS_ENCRYPTION_KEY is empty")
+		return nil, fmt.Errorf("%s is empty", envName)
 	}
 	if key, err := hex.DecodeString(raw); err == nil && len(key) == 32 {
 		return key, nil
@@ -326,7 +356,7 @@ func decodeEncryptionKey(raw string) ([]byte, error) {
 			return key, nil
 		}
 	}
-	return nil, fmt.Errorf("NIMBUS_ENCRYPTION_KEY must be 32 bytes encoded as hex or base64 (got %d characters)", len(raw))
+	return nil, fmt.Errorf("%s must be 32 bytes encoded as hex or base64 (got %d characters)", envName, len(raw))
 }
 
 func loadOrCreateSecretFile(dataDir, name string) (string, error) {

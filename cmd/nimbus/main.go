@@ -62,7 +62,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	tg := telegram.New(cfg.TelegramAPIID, cfg.TelegramAPIHash, cfg.DataDir)
+	tg := telegram.New(cfg.TelegramAPIID, cfg.TelegramAPIHash, cfg.DataDir, cfg.TelegramSessionKey)
 
 	var blobs domain.BlobStore = tg
 	storageBackend := "mtproto"

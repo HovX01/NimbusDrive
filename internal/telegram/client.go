@@ -24,7 +24,27 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/telegram/sessionstore"
 )
+
+// sessionStorageAdapter maps sessionstore.ErrNotFound onto gotd's
+// session.ErrNotFound sentinel, which tells the client to start a fresh login
+// instead of failing on an unreadable/copied session file.
+type sessionStorageAdapter struct {
+	store *sessionstore.Store
+}
+
+func (a sessionStorageAdapter) LoadSession(ctx context.Context) ([]byte, error) {
+	data, err := a.store.LoadSession(ctx)
+	if errors.Is(err, sessionstore.ErrNotFound) {
+		return nil, session.ErrNotFound
+	}
+	return data, err
+}
+
+func (a sessionStorageAdapter) StoreSession(ctx context.Context, data []byte) error {
+	return a.store.StoreSession(ctx, data)
+}
 
 const storageChannelTitle = "Nimbus Storage"
 const storageChannelAbout = "nimbus-cloud-storage"
@@ -43,9 +63,10 @@ const (
 
 // Client owns a single long-lived MTProto connection (Telegram-Drive runner pattern).
 type Client struct {
-	apiID   int
-	apiHash string
-	dataDir string
+	apiID      int
+	apiHash    string
+	dataDir    string
+	sessionKey []byte
 
 	mu       sync.Mutex
 	parent   context.Context
@@ -70,13 +91,18 @@ type pendingAuth struct {
 	phoneCodeHash string
 }
 
-func New(apiID int, apiHash, dataDir string) *Client {
+func New(apiID int, apiHash, dataDir string, sessionKey ...[]byte) *Client {
+	var key []byte
+	if len(sessionKey) > 0 && len(sessionKey[0]) > 0 {
+		key = append([]byte(nil), sessionKey[0]...)
+	}
 	c := &Client{
-		apiID:    apiID,
-		apiHash:  strings.TrimSpace(apiHash),
-		dataDir:  dataDir,
-		ready:    make(chan struct{}),
-		channels: make(map[int64]*tg.Channel),
+		apiID:      apiID,
+		apiHash:    strings.TrimSpace(apiHash),
+		dataDir:    dataDir,
+		sessionKey: key,
+		ready:      make(chan struct{}),
+		channels:   make(map[int64]*tg.Channel),
 	}
 	// Prefer saved UI credentials over empty env.
 	if id, hash, ok := c.loadStoredCreds(); ok {
@@ -153,13 +179,18 @@ func (c *Client) startLocked(parent context.Context) error {
 		return nil
 	}
 
+	store, err := sessionstore.New(c.sessionPath(), c.sessionKey)
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+
 	ctx, cancel := context.WithCancel(parent)
 	c.cancel = cancel
 	c.ready = make(chan struct{})
-	storage := &session.FileStorage{Path: c.sessionPath()}
 
 	client := telegram.NewClient(c.apiID, c.apiHash, telegram.Options{
-		SessionStorage: storage,
+		SessionStorage: sessionStorageAdapter{store: store},
 		UploadPoolSize: uploadPoolSize,
 		// Upload payloads are typically already AES-GCM ciphertext; gzip
 		// cannot shrink them and only burns CPU while adding framing to every
