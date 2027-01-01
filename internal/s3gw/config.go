@@ -26,10 +26,13 @@ import (
 	"strings"
 
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/secret"
 )
 
 // PrimaryCredentialID is the stable ID of the original (legacy) credential.
 const PrimaryCredentialID = "primary"
+
+const configPurpose = "s3gw/config"
 
 // Credential is one S3 keypair. Isolated namespaces mean a credential only
 // ever sees buckets created in its own namespace, even when another
@@ -76,8 +79,8 @@ func (c Credential) namespaceFolder() string {
 // digit), so primary-namespace listings can safely skip these folders.
 const containerFolderPrefix = ".s3-"
 
-// Config is the gateway credentials and region, persisted in
-// <dataDir>/s3gw.json (mode 0600).
+// Config is the gateway credentials and region, persisted encrypted in
+// <dataDir>/s3gw.json (mode 0600). Legacy plaintext files are migrated on load.
 //
 // AccessKey/SecretKey are the legacy single-keypair fields: they mirror the
 // primary credential and are kept so existing files, clients and callers
@@ -100,7 +103,11 @@ func configPath(dataDir string) string { return filepath.Join(dataDir, "s3gw.jso
 // (and re-persisted) to a single primary credential with identical keys, so
 // existing S3 clients are unaffected.
 func Load(dataDir string, enabledSeed bool, region string) (Config, error) {
-	b, err := os.ReadFile(configPath(dataDir))
+	cipher, err := secret.NewCipher(dataDir, configPurpose)
+	if err != nil {
+		return Config{}, fmt.Errorf("s3 gateway config key: %w", err)
+	}
+	b, encrypted, err := secret.ReadEncryptedFile(configPath(dataDir), cipher)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return Config{}, fmt.Errorf("read s3 gateway config: %w", err)
@@ -141,7 +148,8 @@ func Load(dataDir string, enabledSeed bool, region string) (Config, error) {
 			cfg.setPrimaryKeys(ak, sk)
 		}
 	}
-	if legacyOnly {
+	// Re-persist legacy shapes and migrate plaintext files to encryption.
+	if legacyOnly || !encrypted {
 		if err := persist(dataDir, cfg); err != nil {
 			return Config{}, err
 		}
@@ -442,19 +450,14 @@ func persist(dataDir string, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dataDir, ".s3gw-*")
+	cipher, err := secret.NewCipher(dataDir, configPurpose)
 	if err != nil {
-		return err
+		return fmt.Errorf("s3 gateway config key: %w", err)
 	}
-	defer os.Remove(f.Name())
-	if _, err := f.Write(append(b, '\n')); err != nil {
-		f.Close()
-		return err
+	if err := secret.WriteEncryptedFile(configPath(dataDir), cipher, append(b, '\n'), 0o600); err != nil {
+		return fmt.Errorf("save s3 gateway config: %w", err)
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), configPath(dataDir))
+	return nil
 }
 
 func newKeypair() (accessKey, secretKey string, err error) {

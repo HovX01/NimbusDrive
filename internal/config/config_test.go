@@ -6,7 +6,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vrc/nimbus/internal/secret"
 )
+
+func clearBootstrapSecretEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"JWT_SECRET",
+		"NIMBUS_ACCESS_SECRET",
+		"NIMBUS_API_KEY",
+		"NIMBUS_BACKUP_SECRET",
+		"NIMBUS_ENCRYPTION_KEY",
+		"NIMBUS_TELEGRAM_SESSION_KEY",
+	} {
+		t.Setenv(key, "")
+	}
+}
 
 func TestLoadChunkDefaultsAndCap(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
@@ -154,6 +170,134 @@ func TestLoadRejectsWeakJWTSecret(t *testing.T) {
 	}
 	if cfg.JWTSecret != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("JWT_SECRET not honored: %q", cfg.JWTSecret)
+	}
+}
+
+func TestLoadEncryptsBootstrapSecretsAndMigratesPlaintext(t *testing.T) {
+	dataDir := t.TempDir()
+	clearBootstrapSecretEnv(t)
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("NIMBUS_ENCRYPTION_KEY", strings.Repeat("11", 32))
+
+	const legacyJWT = "legacy-jwt-value-from-plaintext-install-0123456789"
+	if err := os.WriteFile(filepath.Join(dataDir, "jwt.secret"), []byte(legacyJWT+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.JWTSecret != legacyJWT {
+		t.Fatalf("migrated jwt secret = %q, want %q", cfg.JWTSecret, legacyJWT)
+	}
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{"jwt.secret", cfg.JWTSecret},
+		{"access.secret", cfg.AccessSecret},
+		{"api.key", cfg.APIKey},
+		{"backup.secret", cfg.BackupSecret},
+	} {
+		path := filepath.Join(dataDir, tc.name)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !secret.IsEncrypted(raw) {
+			t.Fatalf("%s is not encrypted: %q", tc.name, raw)
+		}
+		if bytes.Contains(raw, []byte(tc.value)) {
+			t.Fatalf("%s still contains its plaintext value", tc.name)
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %o, want 600", tc.name, st.Mode().Perm())
+		}
+		got, err := ReadSecretFile(dataDir, tc.name)
+		if err != nil {
+			t.Fatalf("ReadSecretFile(%s): %v", tc.name, err)
+		}
+		if got != tc.value {
+			t.Fatalf("ReadSecretFile(%s) = %q, want %q", tc.name, got, tc.value)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, secret.KeyFileName)); !os.IsNotExist(err) {
+		t.Fatalf("env-key setup must not create %s (stat err = %v)", secret.KeyFileName, err)
+	}
+
+	// Switching to a different env key after secrets were encrypted must fail
+	// clearly instead of overwriting them with new values.
+	t.Setenv("NIMBUS_ENCRYPTION_KEY", strings.Repeat("22", 32))
+	if _, err := Load(); err == nil {
+		t.Fatal("Load with a different encryption key must fail on unreadable secrets")
+	}
+}
+
+func TestLoadMigratesAutoKeySecretsToEnvKey(t *testing.T) {
+	dataDir := t.TempDir()
+	clearBootstrapSecretEnv(t)
+	t.Setenv("DATA_DIR", dataDir)
+
+	first, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dataDir, secret.KeyFileName)
+	raw, err := os.ReadFile(filepath.Join(dataDir, "api.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !secret.IsEncrypted(raw) || bytes.Contains(raw, []byte(first.APIKey)) {
+		t.Fatalf("api.key not encrypted with auto key: %q", raw)
+	}
+	if st, err := os.Stat(keyPath); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("auto key file stat = %v, %v", st, err)
+	}
+
+	t.Setenv("NIMBUS_ENCRYPTION_KEY", strings.Repeat("33", 32))
+	second, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.APIKey != first.APIKey || second.AccessSecret != first.AccessSecret {
+		t.Fatal("secret values changed during env-key migration")
+	}
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadSecretFile(dataDir, "api.key"); err != nil || got != second.APIKey {
+		t.Fatalf("ReadSecretFile after removing legacy key = %q, %v", got, err)
+	}
+}
+
+func TestReadSecretFileReadsLegacyPlaintextWithoutCreatingKey(t *testing.T) {
+	dataDir := t.TempDir()
+	clearBootstrapSecretEnv(t)
+	t.Setenv("DATA_DIR", dataDir)
+	const plain = "legacy-plain-api-key"
+	if err := os.WriteFile(filepath.Join(dataDir, "api.key"), []byte(plain+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadSecretFile(dataDir, "api.key")
+	if err != nil || got != plain {
+		t.Fatalf("ReadSecretFile = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, secret.KeyFileName)); !os.IsNotExist(err) {
+		t.Fatalf("ReadSecretFile created %s: %v", secret.KeyFileName, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, "api.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != plain+"\n" {
+		t.Fatal("ReadSecretFile modified the legacy plaintext file")
+	}
+	if _, err := ReadSecretFile(dataDir, "not-a-secret"); err == nil {
+		t.Fatal("ReadSecretFile accepted an unknown secret name")
 	}
 }
 

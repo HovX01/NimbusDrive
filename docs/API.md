@@ -20,7 +20,7 @@ Use for Storage API, Data API, and file operations from your backend or demo app
 X-Nimbus-Key: <your-key>
 ```
 
-Key location: `data/api.key` (auto-created on first run) or `NIMBUS_API_KEY` in `.env`.
+Key location: encrypted in `data/api.key` (auto-created on first run) or `NIMBUS_API_KEY` in `.env`. Reveal the stored key on the server with `nimbus secret show api.key`.
 
 Alternative:
 
@@ -36,7 +36,7 @@ When `NIMBUS_PUBLIC=false`, also send:
 X-Nimbus-Access: <access-secret>
 ```
 
-From `data/access.secret` or `NIMBUS_ACCESS_SECRET`.
+From `data/access.secret` (reveal with `nimbus secret show access.secret`) or `NIMBUS_ACCESS_SECRET`.
 
 When `NIMBUS_PUBLIC=true`, this is not required.
 
@@ -432,7 +432,7 @@ For Coolify, the built-in command triggers one backup on demand. It calls the ru
 
 The command returns as soon as the server accepts the background upload (`202 Accepted`, `status: "started"` or `"already_running"`), so scheduler task timeouts do not interrupt the upload. Use `/app/nimbus backup --wait` to block until the completed backup metadata is returned. If you trigger from Coolify or cron, set `NIMBUS_DB_BACKUP_INTERVAL_HOURS=0` to avoid running both the built-in schedule and an external schedule.
 
-For a task in a separate container, set `NIMBUS_BACKUP_URL` and `NIMBUS_BACKUP_SECRET` (the value in `/data/backup.secret`). For an external trigger, use the authenticated endpoint. Without `async`, it waits and returns the completed backup; with `?async=1`, it starts a background upload and returns immediately:
+For a task in a separate container, set `NIMBUS_BACKUP_URL` and `NIMBUS_BACKUP_SECRET` (reveal the value with `/app/nimbus secret show backup.secret`). For an external trigger, use the authenticated endpoint. Without `async`, it waits and returns the completed backup; with `?async=1`, it starts a background upload and returns immediately:
 
 ```http
 POST /api/v1/backups/telegram
@@ -632,7 +632,7 @@ GET /health
 
 ```bash
 API=http://localhost:9090
-KEY=$(cat data/api.key)
+KEY=$(/app/nimbus secret show api.key)
 
 # 1. Upload image → Telegram
 UPLOAD=$(curl -s -X POST "$API/api/v1/files/upload" \

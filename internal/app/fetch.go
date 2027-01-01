@@ -184,7 +184,13 @@ func (s *Services) runFetchJob(jobID, parentID, rawURL, mode string, maxHeight i
 		},
 	}
 	if cookies := s.socialCookiesForService(ctx, job.service); cookies != "" {
-		opt.Cookies = cookies
+		path, cleanup, err := s.materializeSocialCookie(cookies)
+		if err != nil {
+			job.fail(fetch.CodeFetchFail, "Could not prepare saved social cookies: "+err.Error())
+			return
+		}
+		opt.Cookies = path
+		defer cleanup()
 	}
 
 	var paths []string

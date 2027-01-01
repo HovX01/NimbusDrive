@@ -87,8 +87,8 @@ func (s *Store) Query(ctx context.Context, collection string, q domain.DataQuery
 	}
 
 	var (
-		args   []any
-		where  = []string{"collection = ?"}
+		args  []any
+		where = []string{"collection = ?"}
 	)
 	args = append(args, collection)
 

@@ -3,6 +3,8 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -20,10 +22,14 @@ func (s *Store) CreateShare(ctx context.Context, link domain.ShareLink) (domain.
 	if link.ExpiresAt != nil {
 		expires = link.ExpiresAt.UTC().Format(time.RFC3339Nano)
 	}
-	_, err := s.db.ExecContext(ctx, `
-INSERT INTO share_links (id, token, node_id, created_at, expires_at, revoked_at, download_count)
-VALUES (?, ?, ?, ?, ?, NULL, 0)`,
-		link.ID, link.Token, link.NodeID, now.Format(time.RFC3339Nano), expires,
+	storedToken, err := sealStoredSecret(s.shareCipher, link.Token)
+	if err != nil {
+		return domain.ShareLink{}, fmt.Errorf("encrypt share token: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO share_links (id, token, token_lookup, node_id, created_at, expires_at, revoked_at, download_count)
+VALUES (?, ?, ?, ?, ?, ?, NULL, 0)`,
+		link.ID, storedToken, s.shareCipher.Lookup(link.Token), link.NodeID, now.Format(time.RFC3339Nano), expires,
 	)
 	if err != nil {
 		return domain.ShareLink{}, err
@@ -32,10 +38,21 @@ VALUES (?, ?, ?, ?, ?, NULL, 0)`,
 }
 
 func (s *Store) GetByToken(ctx context.Context, token string) (domain.ShareLink, error) {
+	lookup := s.shareCipher.Lookup(token)
+	if lookup != "" {
+		row := s.db.QueryRowContext(ctx, `
+SELECT id, token, node_id, created_at, expires_at, revoked_at, download_count
+FROM share_links WHERE token_lookup = ?`, lookup)
+		link, err := s.scanShare(row)
+		if err == nil || !errors.Is(err, domain.ErrNotFound) {
+			return link, err
+		}
+	}
+	// Legacy fallback for stores opened without a configured cipher.
 	row := s.db.QueryRowContext(ctx, `
 SELECT id, token, node_id, created_at, expires_at, revoked_at, download_count
 FROM share_links WHERE token = ?`, token)
-	return scanShare(row)
+	return s.scanShare(row)
 }
 
 func (s *Store) ListByNode(ctx context.Context, nodeID string) ([]domain.ShareLink, error) {
@@ -49,7 +66,7 @@ ORDER BY created_at DESC`, nodeID)
 	defer rows.Close()
 	var out []domain.ShareLink
 	for rows.Next() {
-		sh, err := scanShare(rows)
+		sh, err := s.scanShare(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +100,7 @@ UPDATE share_links SET download_count = download_count + 1 WHERE id = ?`, id)
 	return err
 }
 
-func scanShare(row scanner) (domain.ShareLink, error) {
+func (s *Store) scanShare(row scanner) (domain.ShareLink, error) {
 	var sh domain.ShareLink
 	var created string
 	var expires, revoked sql.NullString
@@ -93,6 +110,9 @@ func scanShare(row scanner) (domain.ShareLink, error) {
 	}
 	if err != nil {
 		return domain.ShareLink{}, err
+	}
+	if sh.Token, err = openStoredSecret(s.shareCipher, sh.Token); err != nil {
+		return domain.ShareLink{}, fmt.Errorf("decrypt share token: %w", err)
 	}
 	sh.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 	if expires.Valid {
@@ -125,7 +145,97 @@ CREATE INDEX IF NOT EXISTS idx_share_links_token ON share_links(token);
 	if err != nil {
 		return err
 	}
-	return s.migrateShareCascade()
+	if err := s.migrateShareCascade(); err != nil {
+		return err
+	}
+	return s.migrateShareSecrets()
+}
+
+func (s *Store) migrateShareSecrets() error {
+	hasLookup, err := tableHasColumn(s.db, "share_links", "token_lookup")
+	if err != nil {
+		return err
+	}
+	if !hasLookup {
+		if _, err := s.db.Exec(`ALTER TABLE share_links ADD COLUMN token_lookup TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_share_links_token_lookup ON share_links(token_lookup)`); err != nil {
+		return err
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`SELECT id, token, token_lookup FROM share_links`)
+	if err != nil {
+		return err
+	}
+	type shareUpdate struct {
+		id, token, lookup string
+	}
+	var updates []shareUpdate
+	for rows.Next() {
+		var id, token, lookup string
+		if err := rows.Scan(&id, &token, &lookup); err != nil {
+			rows.Close()
+			return err
+		}
+		plain, err := openStoredSecret(s.shareCipher, token)
+		if err != nil {
+			rows.Close()
+			return fmt.Errorf("decrypt share token: %w", err)
+		}
+		updated, changed, err := migrateStoredSecret(s.shareCipher, token)
+		if err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate share token: %w", err)
+		}
+		expectedLookup := s.shareCipher.Lookup(plain)
+		if lookup != expectedLookup {
+			lookup = expectedLookup
+			changed = true
+		}
+		if changed {
+			updates = append(updates, shareUpdate{id: id, token: updated, lookup: lookup})
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE share_links SET token = ?, token_lookup = ? WHERE id = ?`, u.token, u.lookup, u.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func tableHasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // migrateShareCascade rebuilds share_links with ON DELETE CASCADE for DBs created before that FK rule.

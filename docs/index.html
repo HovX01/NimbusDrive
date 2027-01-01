@@ -157,7 +157,7 @@
 
         <h2 id="auth">Authentication</h2>
         <h3>API key (for your apps)</h3>
-        <pre><code>X-Nimbus-Key: &lt;key from data/api.key&gt;
+        <pre><code>X-Nimbus-Key: &lt;key from /app/nimbus secret show api.key&gt;
 
 # or
 Authorization: Bearer &lt;key&gt;</code></pre>
@@ -165,7 +165,7 @@ Authorization: Bearer &lt;key&gt;</code></pre>
 
         <h3>Access key (optional)</h3>
         <p>When <code>NIMBUS_PUBLIC=false</code>, also send:</p>
-        <pre><code>X-Nimbus-Access: &lt;key from data/access.secret&gt;</code></pre>
+        <pre><code>X-Nimbus-Access: &lt;key from /app/nimbus secret show access.secret&gt;</code></pre>
 
         <h3>JWT (web UI)</h3>
         <p>Telegram login → HttpOnly session cookie for the web UI; <code>Authorization: Bearer &lt;jwt&gt;</code> for programmatic clients.</p>

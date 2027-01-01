@@ -46,7 +46,7 @@ func main() {
 	}
 
 	dbStart := time.Now()
-	store, err := sqlite.Open(cfg.DatabaseURL)
+	store, err := sqlite.Open(cfg.DatabaseURL, sqlite.WithDataDir(cfg.DataDir))
 	if err != nil {
 		log.Fatalf("db: %v", err)
 	}
@@ -90,7 +90,7 @@ func main() {
 	if cfg.Public {
 		log.Println("public mode: Telegram sign-in only")
 	}
-	log.Printf("storage API key: X-Nimbus-Key (see %s)", filepath.Join(cfg.DataDir, "api.key"))
+	log.Println("storage API key: send X-Nimbus-Key (run `nimbus secret show api.key` to view it)")
 
 	svc := &app.Services{
 		Nodes:              store,
@@ -226,6 +226,9 @@ func main() {
 		MetaAppID:       cfg.MetaAppID,
 		MetaAppSecret:   cfg.MetaAppSecret,
 	})
+	if err := svc.MigrateSocialCookieFiles(); err != nil {
+		log.Fatalf("social cookies: %v", err)
+	}
 	if _, err := store.EnsureRoot(ctx); err != nil {
 		log.Fatalf("root: %v", err)
 	}

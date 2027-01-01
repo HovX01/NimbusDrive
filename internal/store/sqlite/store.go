@@ -13,20 +13,57 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/secret"
 
 	modernsqlite "modernc.org/sqlite"
 )
 
 type Store struct {
-	db       *sql.DB
-	path     string
-	importMu sync.Mutex
+	db           *sql.DB
+	path         string
+	socialCipher *secret.Cipher
+	shareCipher  *secret.Cipher
+	importMu     sync.Mutex
 }
 
-func Open(databaseURL string) (*Store, error) {
+// Option configures Open without changing existing callers.
+type Option func(*openOptions)
+
+type openOptions struct {
+	dataDir string
+}
+
+// WithDataDir tells Open where to find secrets.key (normally DATA_DIR). When
+// omitted, Open uses the SQLite file's directory so tests and standalone
+// callers work unchanged.
+func WithDataDir(dataDir string) Option {
+	return func(o *openOptions) {
+		o.dataDir = strings.TrimSpace(dataDir)
+	}
+}
+
+func Open(databaseURL string, opts ...Option) (*Store, error) {
 	path := strings.TrimPrefix(databaseURL, "sqlite://")
 	if path == databaseURL {
 		path = databaseURL
+	}
+	var o openOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+	dataDir := o.dataDir
+	if dataDir == "" {
+		dataDir = sqliteDataDir(path)
+	}
+	socialCipher, err := secret.NewCipher(dataDir, "sqlite/social")
+	if err != nil {
+		return nil, fmt.Errorf("sqlite social secret key: %w", err)
+	}
+	shareCipher, err := secret.NewCipher(dataDir, "sqlite/share-token")
+	if err != nil {
+		return nil, fmt.Errorf("sqlite share secret key: %w", err)
 	}
 	// WAL lets the snapshot connection read a consistent copy while the
 	// primary connection continues serving reads and writes.
@@ -35,12 +72,24 @@ func Open(databaseURL string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, path: path}
+	s := &Store{db: db, path: path, socialCipher: socialCipher, shareCipher: shareCipher}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+func sqliteDataDir(path string) string {
+	clean := strings.TrimSpace(path)
+	if i := strings.IndexByte(clean, '?'); i >= 0 {
+		clean = clean[:i]
+	}
+	clean = strings.TrimPrefix(clean, "file:")
+	if clean == "" || clean == ":memory:" || strings.HasPrefix(clean, ":memory:") {
+		return ""
+	}
+	return filepath.Dir(clean)
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -224,6 +273,9 @@ END;
 		return err
 	}
 	if err := s.migrateSocial(); err != nil {
+		return err
+	}
+	if err := s.migrateSocialSecrets(); err != nil {
 		return err
 	}
 	if err := s.migrateMaintenance(); err != nil {

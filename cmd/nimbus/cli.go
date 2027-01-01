@@ -42,8 +42,13 @@ func runCommand(args []string) error {
 			return fmt.Errorf("decrypt: %w", err)
 		}
 		return nil
+	case "secret":
+		if err := runSecretCommand(args[1:]); err != nil {
+			return fmt.Errorf("secret: %w", err)
+		}
+		return nil
 	default:
-		return fmt.Errorf("unknown command %q (available: backup, db vacuum, decrypt)", args[0])
+		return fmt.Errorf("unknown command %q (available: backup, db vacuum, decrypt, secret show)", args[0])
 	}
 }
 

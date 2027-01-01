@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/secret"
 )
 
 type Config struct {
@@ -156,52 +158,11 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DATA_DIR: %w", err)
 	}
 
-	// Auto-create JWT secret (Telegram-Drive style: no manual .env dance required).
-	// An operator-supplied secret must be long enough to resist offline
-	// HS256 brute-force from any captured token; short values fail closed
-	// instead of silently protecting real sessions.
-	if cfg.JWTSecret != "" && cfg.JWTSecret != "change-me-to-a-long-random-string" && len(cfg.JWTSecret) < 32 {
-		return Config{}, fmt.Errorf("JWT_SECRET must be at least 32 characters (or unset to auto-generate one in %s)", filepath.Join(cfg.DataDir, "jwt.secret"))
-	}
-	if cfg.JWTSecret == "" || cfg.JWTSecret == "change-me-to-a-long-random-string" {
-		secret, err := loadOrCreateSecretFile(cfg.DataDir, "jwt.secret")
-		if err != nil {
-			return Config{}, err
-		}
-		cfg.JWTSecret = secret
-	}
-
-	// Access secret gates /auth/resume and all API routes (prevents open resume).
-	if cfg.AccessSecret == "" {
-		secret, err := loadOrCreateSecretFile(cfg.DataDir, "access.secret")
-		if err != nil {
-			return Config{}, err
-		}
-		cfg.AccessSecret = secret
-	}
-
-	// API key for programmatic upload/import/download (Cloudinary-style dev API).
-	if cfg.APIKey == "" {
-		secret, err := loadOrCreateSecretFile(cfg.DataDir, "api.key")
-		if err != nil {
-			return Config{}, err
-		}
-		cfg.APIKey = secret
-	}
-
-	// Local backup command secret: lets `nimbus backup` trigger the running
-	// server over loopback without needing the access key or API key.
-	if cfg.BackupSecret == "" {
-		secret, err := loadOrCreateSecretFile(cfg.DataDir, "backup.secret")
-		if err != nil {
-			return Config{}, err
-		}
-		cfg.BackupSecret = secret
-	}
-
 	// Encryption key (AES-256-GCM), supplied via the environment only. An
-	// unset/blank key disables encryption for new uploads and backups; an
-	// invalid value fails startup instead of silently falling back to plaintext.
+	// unset/blank key disables file encryption for new uploads and backups;
+	// an invalid value fails startup instead of silently falling back to
+	// plaintext. Local secret/session encryption can still use the
+	// auto-created host-bound secrets.key fallback in DataDir.
 	if encKey, err := EncryptionKeyFromEnv(); err != nil {
 		return Config{}, err
 	} else {
@@ -217,6 +178,49 @@ func Load() (Config, error) {
 	// the same key material is never reused directly across AES-GCM contexts.
 	if len(cfg.TelegramSessionKey) == 0 && len(cfg.EncryptionKey) > 0 {
 		cfg.TelegramSessionKey = cfg.EncryptionKey
+	}
+
+	// Auto-create JWT secret (Telegram-Drive style: no manual .env dance required).
+	// An operator-supplied secret must be long enough to resist offline
+	// HS256 brute-force from any captured token; short values fail closed
+	// instead of silently protecting real sessions.
+	if cfg.JWTSecret != "" && cfg.JWTSecret != "change-me-to-a-long-random-string" && len(cfg.JWTSecret) < 32 {
+		return Config{}, fmt.Errorf("JWT_SECRET must be at least 32 characters (or unset to auto-generate one in %s)", filepath.Join(cfg.DataDir, "jwt.secret"))
+	}
+	if cfg.JWTSecret == "" || cfg.JWTSecret == "change-me-to-a-long-random-string" {
+		value, err := loadOrCreateSecretFile(cfg.DataDir, "jwt.secret")
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.JWTSecret = value
+	}
+
+	// Access secret gates /auth/resume and all API routes (prevents open resume).
+	if cfg.AccessSecret == "" {
+		value, err := loadOrCreateSecretFile(cfg.DataDir, "access.secret")
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.AccessSecret = value
+	}
+
+	// API key for programmatic upload/import/download (Cloudinary-style dev API).
+	if cfg.APIKey == "" {
+		value, err := loadOrCreateSecretFile(cfg.DataDir, "api.key")
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.APIKey = value
+	}
+
+	// Local backup command secret: lets `nimbus backup` trigger the running
+	// server over loopback without needing the access key or API key.
+	if cfg.BackupSecret == "" {
+		value, err := loadOrCreateSecretFile(cfg.DataDir, "backup.secret")
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.BackupSecret = value
 	}
 
 	if cfg.ChunkSize < 64*1024 {
@@ -359,20 +363,87 @@ func decodeKey32(raw, envName string) ([]byte, error) {
 	return nil, fmt.Errorf("%s must be 32 bytes encoded as hex or base64 (got %d characters)", envName, len(raw))
 }
 
+// LoadEnvFile loads a local .env file when present, matching config.Load.
+// CLI commands that read only one secret use this instead of Load so they do
+// not create or migrate unrelated files.
+func LoadEnvFile() {
+	_ = godotenv.Load()
+}
+
+var bootstrapSecretNames = map[string]bool{
+	"jwt.secret":    true,
+	"access.secret": true,
+	"api.key":       true,
+	"backup.secret": true,
+}
+
+func bootstrapSecretPurpose(name string) string {
+	return "config/" + name
+}
+
+// ReadSecretFile returns the decrypted value of one auto-managed secret file
+// without modifying it. It is used by `nimbus secret show`.
+func ReadSecretFile(dataDir, name string) (string, error) {
+	if !bootstrapSecretNames[name] {
+		return "", fmt.Errorf("unknown secret %q (available: jwt.secret, access.secret, api.key, backup.secret)", name)
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		return "", errors.New("DATA_DIR is empty")
+	}
+	path := filepath.Join(dataDir, name)
+	cipher, err := secret.LoadCipher(dataDir, bootstrapSecretPurpose(name))
+	if err != nil {
+		if errors.Is(err, secret.ErrNoKey) {
+			// A legacy plaintext file can still be read without key material.
+			b, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return "", fmt.Errorf("read %s: %w", path, rerr)
+			}
+			if secret.IsEncrypted(b) {
+				return "", err
+			}
+			return strings.TrimSpace(string(b)), nil
+		}
+		return "", err
+	}
+	plain, _, err := secret.ReadEncryptedFile(path, cipher)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	return strings.TrimSpace(string(plain)), nil
+}
+
 func loadOrCreateSecretFile(dataDir, name string) (string, error) {
 	path := filepath.Join(dataDir, name)
-	if b, err := os.ReadFile(path); err == nil {
-		s := strings.TrimSpace(string(b))
+	cipher, err := secret.NewCipher(dataDir, bootstrapSecretPurpose(name))
+	if err != nil {
+		return "", fmt.Errorf("secret key for %s: %w", name, err)
+	}
+	plain, encrypted, readErr := secret.ReadEncryptedFile(path, cipher)
+	if readErr == nil {
+		s := strings.TrimSpace(string(plain))
 		if s != "" {
+			if !encrypted {
+				if err := secret.WriteEncryptedFile(path, cipher, []byte(s), 0o600); err != nil {
+					return "", fmt.Errorf("encrypt %s: %w", path, err)
+				}
+			}
 			return s, nil
 		}
+		if encrypted {
+			return "", fmt.Errorf("secret file %s is empty", path)
+		}
+		// Empty legacy plaintext file: treat it as missing, like before.
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return "", fmt.Errorf("read %s: %w", path, readErr)
 	}
+
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
 	s := hex.EncodeToString(buf)
-	if err := os.WriteFile(path, []byte(s+"\n"), 0o600); err != nil {
+	if err := secret.WriteEncryptedFile(path, cipher, []byte(s), 0o600); err != nil {
 		return "", err
 	}
 	return s, nil

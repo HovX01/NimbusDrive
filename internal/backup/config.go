@@ -10,7 +10,10 @@ import (
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/vrc/nimbus/internal/secret"
 )
+
+const backupConfigPurpose = "backup/s3-config"
 
 type S3Config struct {
 	Enabled      bool   `json:"enabled"`
@@ -30,16 +33,29 @@ func configPath(dataDir string) string {
 }
 
 func LoadConfig(dataDir string) (S3Config, error) {
-	b, err := os.ReadFile(configPath(dataDir))
-	if err != nil {
+	path := configPath(dataDir)
+	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
 			return S3Config{Region: "us-east-1", UseSSL: true}, nil
 		}
 		return S3Config{}, err
 	}
+	cipher, err := secret.NewCipher(dataDir, backupConfigPurpose)
+	if err != nil {
+		return S3Config{}, fmt.Errorf("backup config key: %w", err)
+	}
+	b, encrypted, err := secret.ReadEncryptedFile(path, cipher)
+	if err != nil {
+		return S3Config{}, err
+	}
 	var cfg S3Config
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return S3Config{}, err
+	}
+	if !encrypted {
+		if err := secret.WriteEncryptedFile(path, cipher, b, 0o600); err != nil {
+			return S3Config{}, fmt.Errorf("encrypt backup config: %w", err)
+		}
 	}
 	return cfg, nil
 }
@@ -60,7 +76,14 @@ func SaveConfig(dataDir string, cfg S3Config) error {
 	if err != nil {
 		return err
 	}
-		return os.WriteFile(configPath(dataDir), append(b, '\n'), 0o600)
+	cipher, err := secret.NewCipher(dataDir, backupConfigPurpose)
+	if err != nil {
+		return fmt.Errorf("backup config key: %w", err)
+	}
+	if err := secret.WriteEncryptedFile(configPath(dataDir), cipher, append(b, '\n'), 0o600); err != nil {
+		return fmt.Errorf("save backup config: %w", err)
+	}
+	return nil
 }
 
 func TestConnection(ctx context.Context, cfg S3Config) error {

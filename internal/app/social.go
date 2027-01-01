@@ -13,11 +13,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/secret"
 )
 
 type SocialOAuthConfig struct {
@@ -290,33 +290,31 @@ func (s *Services) AddSocialCookieConnection(ctx context.Context, provider domai
 	if strings.TrimSpace(s.DataDir) == "" {
 		return domain.SocialConnection{}, domain.ErrNotConfigured
 	}
-	dir := filepath.Join(s.DataDir, "social-cookies")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(s.socialCookieDir(), 0o700); err != nil {
 		return domain.SocialConnection{}, err
 	}
-	id := randomID()
-	path := filepath.Join(dir, string(provider)+"-"+id+".txt")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	cipher, err := s.socialCookieCipher()
 	if err != nil {
 		return domain.SocialConnection{}, err
 	}
-	h := sha256.New()
-	written, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(r, 2<<20))
-	closeErr := f.Close()
+	data, err := io.ReadAll(io.LimitReader(r, 2<<20))
 	if err != nil {
-		_ = os.Remove(path)
 		return domain.SocialConnection{}, err
 	}
-	if closeErr != nil {
-		_ = os.Remove(path)
-		return domain.SocialConnection{}, closeErr
-	}
-	if written < 20 {
-		_ = os.Remove(path)
+	if len(data) < 20 {
 		return domain.SocialConnection{}, fmt.Errorf("%w: cookies file is empty", domain.ErrValidation)
 	}
-	accountKey := "cookies:" + hex.EncodeToString(h.Sum(nil))
-	return s.Social.UpsertSocialConnection(ctx, domain.SocialConnectionSecret{
+	id := randomID()
+	path, ok := s.socialCookiePathForID(provider, id)
+	if !ok {
+		return domain.SocialConnection{}, fmt.Errorf("%w: invalid social connection id", domain.ErrValidation)
+	}
+	if err := secret.WriteEncryptedFile(path, cipher, data, 0o600); err != nil {
+		return domain.SocialConnection{}, err
+	}
+	sum := sha256.Sum256(data)
+	accountKey := "cookies:" + hex.EncodeToString(sum[:])
+	connection, err := s.Social.UpsertSocialConnection(ctx, domain.SocialConnectionSecret{
 		SocialConnection: domain.SocialConnection{
 			ID:          id,
 			Provider:    provider,
@@ -329,6 +327,11 @@ func (s *Services) AddSocialCookieConnection(ctx context.Context, provider domai
 		},
 		CookiePath: path,
 	})
+	if err != nil {
+		_ = os.Remove(path)
+		return domain.SocialConnection{}, err
+	}
+	return connection, nil
 }
 
 func (s *Services) DeleteSocialConnection(ctx context.Context, provider domain.SocialProvider, id string) error {
@@ -341,7 +344,13 @@ func (s *Services) DeleteSocialConnection(ctx context.Context, provider domain.S
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("%w: connection id required", domain.ErrValidation)
 	}
-	return s.Social.DeleteSocialConnection(ctx, provider, id)
+	if err := s.Social.DeleteSocialConnection(ctx, provider, id); err != nil {
+		return err
+	}
+	if path, ok := s.socialCookiePathForID(provider, id); ok {
+		_ = os.Remove(path)
+	}
+	return nil
 }
 
 func (s *Services) socialBearerForService(ctx context.Context, service string) string {

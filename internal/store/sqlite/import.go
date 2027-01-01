@@ -273,7 +273,7 @@ ON CONFLICT(hash) DO NOTHING`
 		}
 	}
 
-	if err := importShares(ctx, tx, src, idMap, &summary); err != nil {
+	if err := s.importShares(ctx, tx, src, idMap, &summary); err != nil {
 		return summary, err
 	}
 	if err := importEditProjects(ctx, tx, src, idMap, &summary); err != nil {
@@ -286,7 +286,7 @@ ON CONFLICT(hash) DO NOTHING`
 		if err := importBotGrants(ctx, tx, src, &summary); err != nil {
 			return summary, err
 		}
-		if err := importSocial(ctx, tx, src, &summary); err != nil {
+		if err := s.importSocial(ctx, tx, src, &summary); err != nil {
 			return summary, err
 		}
 	}
@@ -610,7 +610,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	return err
 }
 
-func importShares(ctx context.Context, tx *sql.Tx, src *sql.DB, idMap map[string]string, summary *domain.ImportSummary) error {
+func (s *Store) importShares(ctx context.Context, tx *sql.Tx, src *sql.DB, idMap map[string]string, summary *domain.ImportSummary) error {
 	exists, err := importTableExists(ctx, src, "share_links")
 	if err != nil || !exists {
 		return err
@@ -630,22 +630,34 @@ FROM share_links`)
 			return err
 		}
 		mapped, ok := idMap[nodeID]
-		if !ok || strings.TrimSpace(token) == "" {
+		if !ok {
 			continue
 		}
+		plainToken, err := openStoredSecret(s.shareCipher, token)
+		if err != nil {
+			return fmt.Errorf("import share link %s token: %w", id, err)
+		}
+		if strings.TrimSpace(plainToken) == "" {
+			continue
+		}
+		lookup := s.shareCipher.Lookup(plainToken)
 		var taken int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_links WHERE token = ?`, token).Scan(&taken); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_links WHERE token_lookup = ?`, lookup).Scan(&taken); err != nil {
 			return err
 		}
 		if taken > 0 {
 			continue
 		}
+		sealedToken, err := sealStoredSecret(s.shareCipher, plainToken)
+		if err != nil {
+			return fmt.Errorf("import share link %s token: %w", id, err)
+		}
 		if id == "" || importRowIDExists(ctx, tx, "share_links", id) {
 			id = uuid.NewString()
 		}
-		_, err := tx.ExecContext(ctx, `
-INSERT INTO share_links (id, token, node_id, created_at, expires_at, revoked_at, download_count)
-VALUES (?, ?, ?, ?, ?, ?, ?)`, id, token, mapped, created, nullString(expires), nullString(revoked), count)
+		_, err = tx.ExecContext(ctx, `
+INSERT INTO share_links (id, token, token_lookup, node_id, created_at, expires_at, revoked_at, download_count)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, sealedToken, lookup, mapped, created, nullString(expires), nullString(revoked), count)
 		if err != nil {
 			return err
 		}
@@ -746,7 +758,7 @@ INSERT OR IGNORE INTO bot_grants (bot_id, allowed, updated_at) VALUES (?, ?, ?)`
 	return rows.Err()
 }
 
-func importSocial(ctx context.Context, tx *sql.Tx, src *sql.DB, summary *domain.ImportSummary) error {
+func (s *Store) importSocial(ctx context.Context, tx *sql.Tx, src *sql.DB, summary *domain.ImportSummary) error {
 	exists, err := importTableExists(ctx, src, "social_connections")
 	if err != nil || !exists {
 		return err
@@ -771,6 +783,18 @@ FROM social_connections`)
 		}
 		if accountKey == "" {
 			continue
+		}
+		if accessToken, err = rewrapStoredSecret(s.socialCipher, accessToken); err != nil {
+			rows.Close()
+			return fmt.Errorf("import social connection %s access token: %w", id, err)
+		}
+		if refreshToken, err = rewrapStoredSecret(s.socialCipher, refreshToken); err != nil {
+			rows.Close()
+			return fmt.Errorf("import social connection %s refresh token: %w", id, err)
+		}
+		if cookiePath, err = rewrapStoredSecret(s.socialCipher, cookiePath); err != nil {
+			rows.Close()
+			return fmt.Errorf("import social connection %s cookie path: %w", id, err)
 		}
 		var taken int
 		if err := tx.QueryRowContext(ctx, `
@@ -830,6 +854,10 @@ FROM social_oauth_configs`)
 		var provider, clientID, clientSecret, baseURL, updated string
 		if err := rows.Scan(&provider, &clientID, &clientSecret, &baseURL, &updated); err != nil {
 			return err
+		}
+		clientSecret, err = rewrapStoredSecret(s.socialCipher, clientSecret)
+		if err != nil {
+			return fmt.Errorf("import social oauth config %s client secret: %w", provider, err)
 		}
 		res, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO social_oauth_configs (provider, client_id, client_secret, public_base_url, updated_at)

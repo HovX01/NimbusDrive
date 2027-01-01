@@ -165,12 +165,12 @@ export function AccessKeyScreen(props: AccessProps) {
         <CardTitle className="font-display text-2xl font-extrabold tracking-tight">Welcome back</CardTitle>
         <CardDescription className="mt-2 leading-relaxed">
           {props.showPasskey && props.onPasskey
-            ? "Enter your server access key, or sign in instantly with a passkey (no access key or authenticator code needed). The key lives in "
-            : "For private servers, the key lives in "}{" "}
+            ? "Enter your server access key, or sign in instantly with a passkey (no access key or authenticator code needed). Run "
+            : "For private servers, run "}{" "}
           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground">
-            data/access.secret
+            nimbus secret show access.secret
           </code>{" "}
-          on the server.
+          on the server to reveal it.
         </CardDescription>
       </div>
       <CardContent className="grid gap-3.5 p-0 pt-1">

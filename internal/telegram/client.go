@@ -24,6 +24,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/vrc/nimbus/internal/domain"
+	"github.com/vrc/nimbus/internal/secret"
 	"github.com/vrc/nimbus/internal/telegram/sessionstore"
 )
 
@@ -68,6 +69,11 @@ type Client struct {
 	dataDir    string
 	sessionKey []byte
 
+	credsOnce      sync.Once
+	credsCipher    *secret.Cipher
+	credsCipherErr error
+	credsErr       error
+
 	mu       sync.Mutex
 	parent   context.Context
 	client   *telegram.Client
@@ -105,7 +111,9 @@ func New(apiID int, apiHash, dataDir string, sessionKey ...[]byte) *Client {
 		channels:   make(map[int64]*tg.Channel),
 	}
 	// Prefer saved UI credentials over empty env.
-	if id, hash, ok := c.loadStoredCreds(); ok {
+	if id, hash, ok, err := c.loadStoredCreds(); err != nil {
+		c.credsErr = err
+	} else if ok {
 		if c.apiID == 0 {
 			c.apiID = id
 		}
@@ -124,6 +132,11 @@ func (c *Client) sessionPath() string {
 // No-op until api_id / api_hash are configured (via env or UI setup).
 func (c *Client) Start(parent context.Context) error {
 	c.mu.Lock()
+	if c.credsErr != nil {
+		err := c.credsErr
+		c.mu.Unlock()
+		return err
+	}
 	if c.apiID == 0 || c.apiHash == "" {
 		c.mu.Unlock()
 		return nil
@@ -158,6 +171,7 @@ func (c *Client) Configure(ctx context.Context, apiID int, apiHash string) error
 	c.self = nil
 	c.channel = nil
 	c.channels = make(map[int64]*tg.Channel)
+	c.credsErr = nil
 	c.ready = make(chan struct{})
 	parent := c.parent
 	if parent == nil {
@@ -170,6 +184,11 @@ func (c *Client) Configure(ctx context.Context, apiID int, apiHash string) error
 
 func (c *Client) startLocked(parent context.Context) error {
 	c.mu.Lock()
+	if c.credsErr != nil {
+		err := c.credsErr
+		c.mu.Unlock()
+		return err
+	}
 	if c.apiID == 0 || c.apiHash == "" {
 		c.mu.Unlock()
 		return domain.ErrNotConfigured
